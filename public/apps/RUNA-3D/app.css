@@ -362,6 +362,19 @@ input:disabled,textarea:disabled{background:var(--color-surface-muted);color:var
 }
 .hitem:hover{background:var(--color-surface-muted);border-color:var(--color-border)}
 .hitem.on{background:var(--color-warn-bg);border-color:var(--color-primary-line)}
+.hitem-draft{border-style:dashed;border-color:var(--color-primary-line);background:var(--color-primary-soft)}
+.hitem-draft .h-name{color:var(--color-primary-dark)}
+.hthumb-draft{
+  font-size:18px;font-weight:600;color:var(--color-primary-dark);
+  background:repeating-linear-gradient(135deg,#fdf1e5 0 6px,#fbe6d3 6px 12px);
+  border-color:var(--color-primary-line);
+}
+.h-draft-tag{
+  font-size:9.5px;font-weight:700;letter-spacing:.04em;color:var(--color-primary-dark);
+  background:var(--color-surface);border:1px solid var(--color-primary-line);border-radius:var(--radius-pill);
+  padding:1px 6px;line-height:1.5;white-space:nowrap;
+}
+.hgroup-draft .hgroup-h{color:var(--color-primary-dark)}
 .hitem.on::before{
   content:"";position:absolute;left:-1px;top:9px;bottom:9px;width:2px;border-radius:2px;
   background:var(--color-primary);
