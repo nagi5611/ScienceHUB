@@ -89,6 +89,36 @@
   el.input.addEventListener('change', () => setFile(el.input.files[0]));
   el.fileClear.addEventListener('click', clearFile);
 
+  /** クリップボード貼り付け（Ctrl+V）で画像を受け付ける */
+  function handleImagePaste(e) {
+    if (S.busy) return;
+    const cd = e.clipboardData;
+    if (!cd) return;
+    const items = cd.items ? [...cd.items] : [];
+    for (const item of items) {
+      if (!item.type.startsWith('image/')) continue;
+      const blob = item.getAsFile();
+      if (!blob) continue;
+      e.preventDefault();
+      const ext = blob.type === 'image/jpeg' ? 'jpg' : blob.type === 'image/webp' ? 'webp' : 'png';
+      const name = blob.name && blob.name !== 'image.png' ? blob.name : `pasted-${Date.now()}.${ext}`;
+      setFile(new File([blob], name, { type: blob.type }));
+      return;
+    }
+    const file = cd.files?.[0];
+    if (file && ALLOWED.includes(file.type)) {
+      e.preventDefault();
+      setFile(file);
+    }
+  }
+
+  document.addEventListener('paste', (e) => {
+    if (S.busy) return;
+    const ae = document.activeElement;
+    if (ae === el.tp) return;
+    handleImagePaste(e);
+  });
+
   [el.drop, el.fileCard].forEach((zone) => {
     ['dragenter', 'dragover'].forEach((t) => zone.addEventListener(t, (e) => {
       e.preventDefault(); el.drop.classList.add('over');
