@@ -52,7 +52,7 @@ export async function streamMeshyJobGlb(
   if (obj) {
     const headers = new Headers({
       "Content-Type": "model/gltf-binary",
-      "Cache-Control": "private, max-age=3600",
+      "Cache-Control": "private, no-cache, must-revalidate",
     });
     const len = obj.size;
     if (len != null) headers.set("Content-Length", String(len));
@@ -71,7 +71,7 @@ export async function streamMeshyJobGlb(
 
   const headers = new Headers();
   headers.set("Content-Type", "model/gltf-binary");
-  headers.set("Cache-Control", "private, max-age=3600");
+  headers.set("Cache-Control", "private, no-cache, must-revalidate");
   const len = upstream.headers.get("content-length");
   if (len) headers.set("Content-Length", len);
 

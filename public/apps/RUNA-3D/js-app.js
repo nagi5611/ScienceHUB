@@ -512,8 +512,13 @@
     });
   }
 
+  /** 同一 job の GLB パスは上書きされるため、更新時刻で HTTP キャッシュを無効化 */
   function previewGlbUrl(result) {
-    return result.previewGlbUrl || result.glbUrl;
+    const base = result.previewGlbUrl || result.glbUrl;
+    if (!base) return null;
+    const v = result.updatedAt != null ? result.updatedAt : Date.now();
+    const sep = base.includes('?') ? '&' : '?';
+    return `${base}${sep}v=${encodeURIComponent(String(v))}`;
   }
 
   /** 新しい生成へ移るときプレビュー上のモデルを消す */
@@ -713,6 +718,7 @@
           glbUrl: job.glbUrl,
           previewGlbUrl: job.previewGlbUrl,
           thumbnailUrl: job.thumbnailUrl,
+          updatedAt: job.updatedAt,
         });
         return;
       }
@@ -755,6 +761,7 @@
           glbUrl: job.glbUrl,
           previewGlbUrl: job.previewGlbUrl,
           thumbnailUrl: job.thumbnailUrl,
+          updatedAt: job.updatedAt,
         });
         toast('完了したモデルを表示しました');
       } else if (job.status === 'failed') {
@@ -805,6 +812,7 @@
           glbUrl: job.glbUrl,
           previewGlbUrl: job.previewGlbUrl,
           thumbnailUrl: job.thumbnailUrl,
+          updatedAt: job.updatedAt,
         });
       }
       if (job.status === 'failed') {
@@ -881,6 +889,7 @@
           glbUrl: data.glbUrl,
           previewGlbUrl: data.previewGlbUrl,
           thumbnailUrl: data.thumbnailUrl,
+          updatedAt: data.updatedAt,
         });
       }
       if (data.status === 'failed') {
