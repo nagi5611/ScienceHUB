@@ -1,6 +1,6 @@
-/* ScienceHUB 3Dスタジオ — UI（生成は /api/meshy 経由、GLB は R2 経由で配信）
-   POST /api/meshy/generate -> { jobId }（Workers が Meshy + R2 をバックグラウンド処理）
-   GET  /api/meshy/jobs/:jobId -> D1 上の状態（実行はサーバー側） */
+/* ScienceHUB 3Dスタジオ — UI（生成は /api/runa-3d 経由、モデル・サムネは同一オリジン配信）
+   POST /api/runa-3d/generate -> { jobId }
+   GET  /api/runa-3d/jobs/:jobId */
 (() => {
   'use strict';
 
@@ -392,7 +392,7 @@
     if (!jobId) return;
     await new Promise((r) => setTimeout(r, 1500));
     try {
-      const res = await fetch(`/api/meshy/jobs/${encodeURIComponent(jobId)}`, {
+      const res = await fetch(`/api/runa-3d/jobs/${encodeURIComponent(jobId)}`, {
         credentials: 'include',
         headers: { Accept: 'application/json' },
       });
@@ -402,7 +402,7 @@
         window.Runa3dHistory?.refresh?.();
         return;
       }
-      await fetch(`/api/meshy/jobs/${encodeURIComponent(jobId)}/generate-title`, {
+      await fetch(`/api/runa-3d/jobs/${encodeURIComponent(jobId)}/generate-title`, {
         method: 'POST',
         credentials: 'include',
         headers: { Accept: 'application/json' },
@@ -419,7 +419,7 @@
     S.jobId = jobId;
     rememberJobId(jobId);
     try {
-      const res = await fetch(`/api/meshy/jobs/${encodeURIComponent(jobId)}`, {
+      const res = await fetch(`/api/runa-3d/jobs/${encodeURIComponent(jobId)}`, {
         credentials: 'include',
         headers: { Accept: 'application/json' },
       });
@@ -462,7 +462,7 @@
     if (!id || S.busy) return;
     S.jobId = id;
     try {
-      const res = await fetch(`/api/meshy/jobs/${encodeURIComponent(id)}`, {
+      const res = await fetch(`/api/runa-3d/jobs/${encodeURIComponent(id)}`, {
         credentials: 'include',
         headers: { Accept: 'application/json' },
       });
@@ -510,7 +510,7 @@
   async function poll() {
     if (S.simulate) return simulateTick();
     try {
-      const res = await fetch(`/api/meshy/jobs/${encodeURIComponent(S.jobId)}`, {
+      const res = await fetch(`/api/runa-3d/jobs/${encodeURIComponent(S.jobId)}`, {
         credentials: 'include',
         headers: { Accept: 'application/json' },
       });
@@ -576,7 +576,7 @@
 
     try {
       const res = await fetch(
-        `/api/meshy/jobs/${encodeURIComponent(S.jobId)}/print-fix`,
+        `/api/runa-3d/jobs/${encodeURIComponent(S.jobId)}/print-fix`,
         { method: 'POST', credentials: 'include', headers: { Accept: 'application/json' } }
       );
       const ct = res.headers.get('content-type') || '';
@@ -675,14 +675,14 @@
     if (S.mode === 'lowpoly') {
       fd.append(
         'smartTopology',
-        S.topoChip === 'precise' ? 'meshy-t2' : 'meshy-t2.5'
+        S.topoChip === 'precise' ? 't2' : 't2.5'
       );
       if (el.polyLow.value) fd.append('targetPolycount', el.polyLow.value);
     }
     if (S.mode === 'ugc' && el.polyUgc.value) fd.append('targetPolycount', el.polyUgc.value);
 
     try {
-      const res = await fetch('/api/meshy/generate', {
+      const res = await fetch('/api/runa-3d/generate', {
         method: 'POST',
         body: fd,
         credentials: 'include',

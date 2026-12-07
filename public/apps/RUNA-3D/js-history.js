@@ -1,4 +1,4 @@
-/* RUNA-3D — サーバー保存の生成履歴（GET /api/meshy/jobs） */
+/* RUNA-3D — サーバー保存の生成履歴（GET /api/runa-3d/jobs） */
 (() => {
   'use strict';
 
@@ -171,7 +171,7 @@
     if (!isFallbackTitle(job.title) && job.title?.trim()) return;
     titleRetry.add(job.jobId);
     try {
-      await fetch(`/api/meshy/jobs/${encodeURIComponent(job.jobId)}/generate-title`, {
+      await fetch(`/api/runa-3d/jobs/${encodeURIComponent(job.jobId)}/generate-title`, {
         method: 'POST',
         credentials: 'include',
         headers: { Accept: 'application/json' },
@@ -189,7 +189,7 @@
 
   async function refresh() {
     try {
-      const res = await fetch('/api/meshy/jobs?limit=36', {
+      const res = await fetch('/api/runa-3d/jobs?limit=36', {
         credentials: 'include',
         headers: { Accept: 'application/json' },
       });
@@ -210,7 +210,7 @@
   }
 
   async function patchJob(jobId, body) {
-    const res = await fetch(`/api/meshy/jobs/${encodeURIComponent(jobId)}`, {
+    const res = await fetch(`/api/runa-3d/jobs/${encodeURIComponent(jobId)}`, {
       method: 'PATCH',
       credentials: 'include',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
@@ -222,7 +222,7 @@
   }
 
   async function deleteJob(jobId) {
-    const res = await fetch(`/api/meshy/jobs/${encodeURIComponent(jobId)}`, {
+    const res = await fetch(`/api/runa-3d/jobs/${encodeURIComponent(jobId)}`, {
       method: 'DELETE',
       credentials: 'include',
       headers: { Accept: 'application/json' },

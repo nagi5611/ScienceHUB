@@ -4,11 +4,39 @@
 
 import type { Env } from "../types";
 import { getFiles } from "../r2";
+import {
+  legacyMeshyOutputR2Key,
+  runa3dJobModelUrl,
+  runa3dOutputR2Key,
+} from "../runa-3d/names";
 import { parsePayload, type MeshyJobRow } from "./jobs";
 
-/** プレビュー用 GLB パス（認証付き GET） */
-export function meshyJobPreviewGlbPath(jobId: string): string {
-  return `/api/meshy/jobs/${encodeURIComponent(jobId)}/glb`;
+/** プレビュー用 3D モデル URL（認証付き GET） */
+export function runa3dJobModelPath(jobId: string): string {
+  return runa3dJobModelUrl(jobId);
+}
+
+/** @deprecated */
+export const meshyJobPreviewGlbPath = runa3dJobModelPath;
+
+async function getOutputObject(env: Env, row: MeshyJobRow) {
+  const payload = parsePayload(row);
+  const keys = [
+    row.output_r2_key?.trim(),
+    payload.outputR2Key?.trim(),
+    runa3dOutputR2Key(row.id),
+    legacyMeshyOutputR2Key(row.id),
+  ].filter((k): k is string => Boolean(k));
+
+  const bucket = getFiles(env);
+  const seen = new Set<string>();
+  for (const key of keys) {
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const obj = await bucket.get(key);
+    if (obj) return obj;
+  }
+  return null;
 }
 
 /** ジョブの GLB を R2 優先でストリーム（旧ジョブは Meshy URL にフォールバック） */
@@ -20,13 +48,8 @@ export async function streamMeshyJobGlb(
     return new Response("Not found", { status: 404 });
   }
 
-  const payload = parsePayload(row);
-  const r2Key = payload.outputR2Key?.trim();
-  if (r2Key) {
-    const obj = await getFiles(env).get(r2Key);
-    if (!obj) {
-      return new Response("Not found", { status: 404 });
-    }
+  const obj = await getOutputObject(env, row);
+  if (obj) {
     const headers = new Headers({
       "Content-Type": "model/gltf-binary",
       "Cache-Control": "private, max-age=3600",

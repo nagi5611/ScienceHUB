@@ -4,7 +4,14 @@
 
 import type { Env } from "../types";
 import { getFiles } from "../r2";
-import { meshyOutputR2Key } from "./output-storage";
+import {
+  legacyMeshyInputR2Key,
+  legacyMeshyOutputR2Key,
+  runa3dInputR2Key,
+  runa3dOutputR2Key,
+  runa3dThumbnailR2Key,
+  RUNA_3D_JOBS_TABLE,
+} from "../runa-3d/names";
 import { getMeshyJob, parsePayload } from "./jobs";
 
 export async function deleteMeshyJobForUser(
@@ -17,12 +24,20 @@ export async function deleteMeshyJobForUser(
   if (!row) return false;
 
   const keys = new Set<string>();
-  keys.add(meshyOutputR2Key(jobId));
+  keys.add(runa3dOutputR2Key(jobId));
+  keys.add(legacyMeshyOutputR2Key(jobId));
+  keys.add(runa3dThumbnailR2Key(jobId));
   if (row.output_r2_key?.trim()) keys.add(row.output_r2_key.trim());
+  if (row.thumbnail_r2_key?.trim()) keys.add(row.thumbnail_r2_key.trim());
   try {
     const payload = parsePayload(row);
     if (payload.inputR2Key?.trim()) keys.add(payload.inputR2Key.trim());
     if (payload.outputR2Key?.trim()) keys.add(payload.outputR2Key.trim());
+    const inputId = payload.inputR2Key?.split("/").pop();
+    if (inputId) {
+      keys.add(runa3dInputR2Key(inputId));
+      keys.add(legacyMeshyInputR2Key(inputId));
+    }
   } catch {
     /* ignore */
   }
@@ -39,7 +54,7 @@ export async function deleteMeshyJobForUser(
   );
 
   const res = await db
-    .prepare(`DELETE FROM meshy_jobs WHERE id = ? AND user_id = ?`)
+    .prepare(`DELETE FROM ${RUNA_3D_JOBS_TABLE} WHERE id = ? AND user_id = ?`)
     .bind(jobId, userId)
     .run();
   return (res.meta.changes ?? 0) > 0;
