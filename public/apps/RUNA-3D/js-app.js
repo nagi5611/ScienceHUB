@@ -32,7 +32,10 @@
     resetView: $('#resetView'), download: $('#downloadBtn'),
     shadeSeg: $('#shadeSeg'),
     stats: $('#stats'), regen: $('#regenBtn'), toast: $('#toast'),
-    postToolsPanel: $('#postToolsPanel'), printFixTool: $('[data-post-tool="print-fix"]')
+    postToolsPanel: $('#postToolsPanel'),
+    printFixTool: $('[data-post-tool="print-fix"]'),
+    uvUnwrapTool: $('[data-post-tool="uv-unwrap"]'),
+    retextureTool: $('[data-post-tool="retexture"]'),
   };
 
   /* ── toast ── */
@@ -195,13 +198,19 @@
     return Boolean(S.jobId) && Boolean(S.result) && !S.result.demo && !S.simulate;
   }
 
+  function canRunPostTool() {
+    return canRunPrintFix();
+  }
+
   function syncPostTools() {
     const show = Boolean(S.result);
     if (el.postToolsPanel) el.postToolsPanel.hidden = !show;
-    if (!el.printFixTool) return;
-    const ok = canRunPrintFix() && !S.busy;
-    el.printFixTool.disabled = !ok;
-    el.printFixTool.setAttribute('aria-disabled', ok ? 'false' : 'true');
+    const ok = canRunPostTool() && !S.busy;
+    [el.printFixTool, el.uvUnwrapTool, el.retextureTool].forEach((btn) => {
+      if (!btn) return;
+      btn.disabled = !ok;
+      btn.setAttribute('aria-disabled', ok ? 'false' : 'true');
+    });
   }
 
   function lockUI(busy) {
@@ -550,9 +559,13 @@
   function stopPolling() { clearTimeout(S.pollTimer); S.pollTimer = null; }
 
   function stageOf(job) {
+    if (job.phase === 'uv_unwrap') return 'uv-unwrap';
+    if (job.phase === 'retexture') return 'retexture';
     const msg = (job.message || '').toLowerCase();
     if (/repair|修復/.test(msg)) return 'print-repair';
     if (/analy/.test(msg) || job.analyze) return 'print-analyze';
+    if (/uv/.test(msg)) return 'uv-unwrap';
+    if (/texture|テクスチャ|質感/.test(msg)) return 'retexture';
     return S.mode === 'print' && el.pipelineChk.checked ? 'image-to-3d' : 'single';
   }
 
@@ -610,26 +623,32 @@
     syncPostTools();
   }
 
-  async function startPrintFix() {
-    if (!canRunPrintFix() || S.busy) return;
+  async function startJobPostProcess(endpoint, { loaderStage, startMessage, failLabel, jsonBody }) {
+    if (!canRunPostTool() || S.busy) return;
 
     S.busy = true;
     S.startedAt = Date.now();
-    S.lastPct = 80;
-    S.stage = 'print-analyze';
+    S.lastPct = loaderStage === 'print-analyze' ? 80 : 15;
+    S.stage = loaderStage;
     lockUI(true);
     lockViewer(false);
     showLoader();
-    setStatus('running', '印刷修正');
+    setStatus('running', '処理中');
     loader().reset();
-    loader().setStage('print-analyze', 2);
-    loader().setMessage('印刷修正を開始しています…');
+    loader().setStage(loaderStage, 2);
+    loader().setMessage(startMessage);
     startTimer();
 
     try {
+      const headers = { Accept: 'application/json' };
+      const fetchInit = { method: 'POST', credentials: 'include', headers };
+      if (jsonBody) {
+        headers['Content-Type'] = 'application/json';
+        fetchInit.body = JSON.stringify(jsonBody);
+      }
       const res = await fetch(
-        `/api/runa-3d/jobs/${encodeURIComponent(S.jobId)}/print-fix`,
-        { method: 'POST', credentials: 'include', headers: { Accept: 'application/json' } }
+        `/api/runa-3d/jobs/${encodeURIComponent(S.jobId)}/${endpoint}`,
+        fetchInit
       );
       const ct = res.headers.get('content-type') || '';
       const data = ct.includes('application/json') ? await res.json() : {};
@@ -645,19 +664,65 @@
         });
       }
       if (data.status === 'failed') {
-        return fail(data.error || '印刷修正に失敗しました');
+        return fail(data.error || `${failLabel}に失敗しました`);
       }
       const stage = stageOf(data);
       let pct = Number(data.progress) || 3;
-      if (stage !== 'image-to-3d' && stage !== 'single') pct = Math.max(80, S.lastPct);
+      if (!['image-to-3d', 'single', 'uv-unwrap', 'retexture'].includes(stage)) {
+        pct = Math.max(80, S.lastPct);
+      }
       S.lastPct = pct;
       loader().setStage(stage, pct);
       if (data.message) loader().setMessage(data.message);
       S.pollTimer = setTimeout(poll, 1200);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      fail(`印刷修正を開始できませんでした（${msg}）`);
+      fail(`${failLabel}を開始できませんでした（${msg}）`);
     }
+  }
+
+  function startPrintFix() {
+    return startJobPostProcess('print-fix', {
+      loaderStage: 'print-analyze',
+      startMessage: '印刷修正を開始しています…',
+      failLabel: '印刷修正',
+    });
+  }
+
+  function startUvUnwrap() {
+    return startJobPostProcess('uv-unwrap', {
+      loaderStage: 'uv-unwrap',
+      startMessage: 'UV アンラップを開始しています…',
+      failLabel: 'UV アンラップ',
+    });
+  }
+
+  async function startRetexture() {
+    if (!canRunPostTool() || S.busy) return;
+    const texturePrompt = window.prompt(
+      'テクスチャの指示を入力してください（例：つや消しの白、青い金属、木目）',
+      ''
+    );
+    const trimmed = (texturePrompt || '').trim();
+    let useSourceImage = false;
+    if (!trimmed) {
+      if (!S.file) {
+        toast('指示文を入力するか、画像付きで生成したモデルで試してください');
+        return;
+      }
+      if (!window.confirm('指示文なしで、生成時の入力画像を参照してテクスチャを作りますか？')) {
+        return;
+      }
+      useSourceImage = true;
+    } else if (S.file && window.confirm('生成時の入力画像もスタイル参照に使いますか？')) {
+      useSourceImage = true;
+    }
+    return startJobPostProcess('retexture', {
+      loaderStage: 'retexture',
+      startMessage: 'AI テクスチャを開始しています…',
+      failLabel: 'AIテクスチャ',
+      jsonBody: { texturePrompt: trimmed, useSourceImage },
+    });
   }
 
   /* ── simulate (バックエンド無しのプレビュー用) ── */
@@ -763,7 +828,9 @@
     if (S.file) el.submit.focus();
   });
 
-  el.printFixTool?.addEventListener('click', () => { startPrintFix(); });
+  el.printFixTool?.addEventListener('click', () => { void startPrintFix(); });
+  el.uvUnwrapTool?.addEventListener('click', () => { void startUvUnwrap(); });
+  el.retextureTool?.addEventListener('click', () => { void startRetexture(); });
   $$('[data-post-tool].is-soon').forEach((btn) => {
     btn.addEventListener('click', () => toast('このツールは準備中です'));
   });
