@@ -61,11 +61,7 @@ export function toDataUri(mime: string, bytes: Uint8Array): string {
   let base64 = "";
   for (let i = 0; i < bytes.length; i += chunkSize) {
     const slice = bytes.subarray(i, i + chunkSize);
-    let binary = "";
-    for (let j = 0; j < slice.length; j++) {
-      binary += String.fromCharCode(slice[j]!);
-    }
-    base64 += btoa(binary);
+    base64 += btoa(String.fromCharCode(...slice));
   }
   return `data:${mime};base64,${base64}`;
 }
@@ -102,7 +98,6 @@ export function buildImageTo3dBody(opts: {
       target_polycount: opts.targetPolycount ?? 4000,
       should_texture: true,
       texture_model: "meshy-n1",
-      texture_image_url: opts.imageDataUri,
     };
   }
 
@@ -112,7 +107,6 @@ export function buildImageTo3dBody(opts: {
     target_polycount: opts.targetPolycount ?? 4000,
     should_texture: true,
     texture_model: "meshy-n1",
-    texture_image_url: opts.imageDataUri,
   };
 }
 

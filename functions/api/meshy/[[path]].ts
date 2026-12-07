@@ -18,6 +18,11 @@ import {
 import { getMeshyJob, insertMeshyJob } from "../../lib/meshy/jobs";
 import { advanceMeshyJob } from "../../lib/meshy/runner";
 
+function meshyPathSegments(path: string | string[] | undefined): string[] {
+  if (Array.isArray(path)) return path.filter(Boolean);
+  return (path ?? "").split("/").filter(Boolean);
+}
+
 function meshyApiKey(env: Env): string {
   const key = env.MESHY_API_KEY?.trim();
   if (!key) {
@@ -46,7 +51,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   const access = await requireMeshyAccess(context.request, context.env);
   if (access instanceof Response) return access;
 
-  const segments = (context.params.path as string | undefined)?.split("/") ?? [];
+  const segments = meshyPathSegments(context.params.path);
   if (segments.join("/") !== "generate") {
     return jsonError("Not found", 404);
   }
@@ -149,11 +154,9 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
     return Response.json({ jobId });
   } catch (e) {
-    console.error("meshy generate failed:", e);
-    return jsonError(
-      e instanceof Error ? e.message : "生成リクエストの処理に失敗しました",
-      500
-    );
+    const err = e instanceof Error ? e : new Error(String(e));
+    console.error("meshy generate failed:", err.message, err.stack);
+    return jsonError(err.message || "生成リクエストの処理に失敗しました", 500);
   }
 };
 
@@ -161,7 +164,7 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
   const access = await requireMeshyAccess(context.request, context.env);
   if (access instanceof Response) return access;
 
-  const segments = (context.params.path as string | undefined)?.split("/") ?? [];
+  const segments = meshyPathSegments(context.params.path);
   if (segments[0] !== "jobs" || !segments[1]) {
     return jsonError("Not found", 404);
   }

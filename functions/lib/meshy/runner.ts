@@ -33,7 +33,14 @@ export async function advanceMeshyJob(
     return jobToJson(row);
   }
 
-  const payload = parsePayload(row);
+  let payload: ReturnType<typeof parsePayload>;
+  try {
+    payload = parsePayload(row);
+  } catch (e) {
+    const err = e instanceof Error ? e : new Error(String(e));
+    console.error("meshy job payload parse failed:", row.id, err.stack);
+    throw err;
+  }
   const taskId = row.active_task_id;
   if (!taskId) {
     await updateMeshyJob(db, row.id, {
