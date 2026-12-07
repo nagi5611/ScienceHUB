@@ -222,6 +222,7 @@ export function jobToJson(row: MeshyJobRow) {
     error: string | null;
     title: string | null;
     chatLogId: string | null;
+    updatedAt: number;
     previewGlbUrl?: string;
   } = {
     jobId: row.id,
@@ -237,6 +238,7 @@ export function jobToJson(row: MeshyJobRow) {
     error: row.error,
     title: row.title ?? null,
     chatLogId: row.chat_log_id ?? null,
+    updatedAt: row.updated_at,
   };
   if (delivery) {
     body.previewGlbUrl = delivery;
