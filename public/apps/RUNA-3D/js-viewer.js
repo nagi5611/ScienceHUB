@@ -25,8 +25,17 @@ let weldedVerts = [];
 /** @type {number[][]} */
 let weldedToAttrIndices = [];
 const raycaster = new THREE.Raycaster();
-raycaster.params.Points = { threshold: 0.04 };
+raycaster.params.Points = { threshold: 0.02 };
 const pointerNdc = new THREE.Vector2();
+const _modelSize = new THREE.Vector3();
+
+/** フレーム後モデルのワールド空間おおよその幅（頂点ハンドルサイズ用） */
+function modelWorldSpan() {
+  if (!model) return 1.78;
+  const box = new THREE.Box3().setFromObject(model);
+  box.getSize(_modelSize);
+  return Math.max(_modelSize.x, _modelSize.y, _modelSize.z) || 1.78;
+}
 
 function render() {
   if (!renderer || errored) return;
@@ -135,13 +144,17 @@ function rebuildVertexHelpers() {
   const pointsGeo = new THREE.BufferGeometry();
   pointsGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
 
+  const span = modelWorldSpan();
+  const pointSize = THREE.MathUtils.clamp(span * 0.016, 0.006, 0.045);
+  raycaster.params.Points.threshold = pointSize * 1.4;
+
   const mat = new THREE.PointsMaterial({
     color: 0xf97316,
-    size: 7,
+    size: pointSize,
     sizeAttenuation: true,
     depthTest: true,
     transparent: true,
-    opacity: 0.92,
+    opacity: 0.88,
   });
 
   vertexPoints = new THREE.Points(pointsGeo, mat);
@@ -151,7 +164,7 @@ function rebuildVertexHelpers() {
 
   transformControls = new TransformControls(camera, renderer.domElement);
   transformControls.setMode('translate');
-  transformControls.setSize(0.7);
+  transformControls.setSize(THREE.MathUtils.clamp(span * 0.38, 0.32, 0.55));
   transformControls.addEventListener('dragging-changed', (e) => {
     if (controls) controls.enabled = !e.value;
   });
