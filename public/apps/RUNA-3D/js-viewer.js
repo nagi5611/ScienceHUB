@@ -1,19 +1,218 @@
-/* 3D viewer — three.js (GLTFLoader + OrbitControls)
-   軽量・オンデマンド描画版。Exposes window.ModelViewer */
+/* 3D viewer — three.js (GLTFLoader + OrbitControls + optional vertex edit)
+   Exposes window.ModelViewer */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { TransformControls } from 'three/addons/controls/TransformControls.js';
 
 let renderer, scene, camera, controls, grid, model;
-let spin = false, wire = false, toneColor = '#e6e7ea';
+let spin = false, shadeMode = 'solid';
+let toneColor = '#e6e7ea';
 let baseMats = new Map();
 let initialCam = new THREE.Vector3();
 let spinRAF = null;
 let errored = false;
 
+/** @type {TransformControls | null} */
+let transformControls = null;
+/** @type {THREE.Points | null} */
+let vertexPoints = null;
+/** @type {THREE.Object3D | null} */
+let vertexProxy = null;
+/** @type {import('three').Mesh | null} */
+let activeEditMesh = null;
+let weldedVerts = [];
+/** @type {number[][]} */
+let weldedToAttrIndices = [];
+const raycaster = new THREE.Raycaster();
+raycaster.params.Points = { threshold: 0.04 };
+const pointerNdc = new THREE.Vector2();
+
 function render() {
   if (!renderer || errored) return;
   renderer.render(scene, camera);
+}
+
+function clearVertexEdit() {
+  if (transformControls) {
+    transformControls.detach();
+    scene.remove(transformControls);
+    transformControls.dispose();
+    transformControls = null;
+  }
+  if (vertexPoints) {
+    scene.remove(vertexPoints);
+    vertexPoints.geometry?.dispose();
+    vertexPoints.material?.dispose();
+    vertexPoints = null;
+  }
+  vertexProxy = null;
+  activeEditMesh = null;
+  weldedVerts = [];
+  weldedToAttrIndices = [];
+}
+
+function disposeModel() {
+  clearVertexEdit();
+  if (!model) return;
+  scene.remove(model);
+  model.traverse((o) => {
+    if (o.isMesh) {
+      o.geometry?.dispose();
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      mats.forEach((m) => { m?.map?.dispose?.(); m?.dispose?.(); });
+    }
+  });
+  model = null;
+  baseMats.clear();
+}
+
+/**
+ * 論理頂点（同一座標をまとめる）と position 属性インデックスの対応を作る。
+ * @param {THREE.BufferAttribute} positionAttr
+ */
+function buildWeldMap(positionAttr) {
+  const count = positionAttr.count;
+  const welds = [];
+  const weldedToIndices = [];
+  const eps = 1e-5;
+  const epsSq = eps * eps;
+  const tmp = new THREE.Vector3();
+
+  for (let i = 0; i < count; i++) {
+    tmp.fromBufferAttribute(positionAttr, i);
+    let w = -1;
+    for (let j = 0; j < welds.length; j++) {
+      if (welds[j].distanceToSquared(tmp) < epsSq) {
+        w = j;
+        break;
+      }
+    }
+    if (w < 0) {
+      w = welds.length;
+      welds.push(tmp.clone());
+      weldedToIndices.push([i]);
+    } else {
+      weldedToIndices[w].push(i);
+    }
+  }
+  return { welds, weldedToIndices };
+}
+
+function getPrimaryMesh() {
+  if (!model) return null;
+  let found = null;
+  model.traverse((o) => {
+    if (found || !o.isMesh || !o.geometry?.attributes?.position) return;
+    found = o;
+  });
+  return found;
+}
+
+/** ワールド座標の頂点群を Points で表示し、ピック用メタデータを付ける */
+function rebuildVertexHelpers() {
+  clearVertexEdit();
+  if (shadeMode !== 'vertex' || !model) return;
+
+  const mesh = getPrimaryMesh();
+  if (!mesh) return;
+
+  const positionAttr = mesh.geometry.attributes.position;
+  if (!positionAttr) return;
+
+  const map = buildWeldMap(positionAttr);
+  weldedVerts = map.welds;
+  weldedToAttrIndices = map.weldedToIndices;
+  activeEditMesh = mesh;
+
+  const positions = new Float32Array(weldedVerts.length * 3);
+  weldedVerts.forEach((v, i) => {
+    positions[i * 3] = v.x;
+    positions[i * 3 + 1] = v.y;
+    positions[i * 3 + 2] = v.z;
+  });
+
+  const pointsGeo = new THREE.BufferGeometry();
+  pointsGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+
+  const mat = new THREE.PointsMaterial({
+    color: 0xf97316,
+    size: 7,
+    sizeAttenuation: true,
+    depthTest: true,
+    transparent: true,
+    opacity: 0.92,
+  });
+
+  vertexPoints = new THREE.Points(pointsGeo, mat);
+  vertexPoints.renderOrder = 2;
+  vertexPoints.userData.isVertexHelper = true;
+  mesh.add(vertexPoints);
+
+  transformControls = new TransformControls(camera, renderer.domElement);
+  transformControls.setMode('translate');
+  transformControls.setSize(0.7);
+  transformControls.addEventListener('dragging-changed', (e) => {
+    if (controls) controls.enabled = !e.value;
+  });
+  transformControls.addEventListener('objectChange', onVertexProxyMoved);
+  scene.add(transformControls);
+
+  vertexProxy = new THREE.Object3D();
+  vertexProxy.name = 'vertexEditProxy';
+  mesh.add(vertexProxy);
+}
+
+function onVertexProxyMoved() {
+  if (!activeEditMesh || !vertexProxy || transformControls?.object !== vertexProxy) return;
+  const weldIndex = vertexProxy.userData.weldIndex;
+  if (weldIndex == null) return;
+
+  const posAttr = activeEditMesh.geometry.attributes.position;
+  const p = vertexProxy.position;
+  weldedVerts[weldIndex].copy(p);
+
+  const indices = weldedToAttrIndices[weldIndex] || [];
+  for (const idx of indices) {
+    posAttr.setXYZ(idx, p.x, p.y, p.z);
+  }
+  posAttr.needsUpdate = true;
+
+  if (vertexPoints?.geometry?.attributes?.position) {
+    const helperPos = vertexPoints.geometry.attributes.position;
+    helperPos.setXYZ(weldIndex, p.x, p.y, p.z);
+    helperPos.needsUpdate = true;
+  }
+
+  activeEditMesh.geometry.computeVertexNormals();
+  render();
+}
+
+function selectWeldedVertex(weldIndex) {
+  if (!vertexProxy || !transformControls || weldIndex < 0 || weldIndex >= weldedVerts.length) return;
+  vertexProxy.userData.weldIndex = weldIndex;
+  vertexProxy.position.copy(weldedVerts[weldIndex]);
+  transformControls.attach(vertexProxy);
+  render();
+}
+
+function handlePointerDown(event) {
+  if (shadeMode !== 'vertex' || !vertexPoints || !activeEditMesh || !renderer) return;
+  if (transformControls?.dragging) return;
+
+  const rect = renderer.domElement.getBoundingClientRect();
+  pointerNdc.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+  pointerNdc.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+
+  raycaster.setFromCamera(pointerNdc, camera);
+  const hits = raycaster.intersectObject(vertexPoints, false);
+  if (!hits.length) return;
+
+  const idx = hits[0].index;
+  if (idx == null) return;
+  event.preventDefault();
+  event.stopPropagation();
+  selectWeldedVertex(idx);
 }
 
 function init(hostEl) {
@@ -33,6 +232,7 @@ function init(hostEl) {
   renderer.domElement.style.display = 'block';
   renderer.domElement.style.touchAction = 'none';
   hostEl.appendChild(renderer.domElement);
+  renderer.domElement.addEventListener('pointerdown', handlePointerDown);
 
   scene = new THREE.Scene();
   camera = new THREE.PerspectiveCamera(34, 1.6, 0.05, 100);
@@ -49,7 +249,6 @@ function init(hostEl) {
   controls.target.set(0, 0, 0);
   controls.addEventListener('change', render);
 
-  // ライティング（環境マップは使わず軽量に）
   scene.add(new THREE.HemisphereLight(0xffffff, 0xd7dbe2, 1.55));
   const key = new THREE.DirectionalLight(0xffffff, 2.1);
   key.position.set(3.2, 5, 4);
@@ -82,20 +281,6 @@ function init(hostEl) {
   return true;
 }
 
-function disposeModel() {
-  if (!model) return;
-  scene.remove(model);
-  model.traverse((o) => {
-    if (o.isMesh) {
-      o.geometry?.dispose();
-      const mats = Array.isArray(o.material) ? o.material : [o.material];
-      mats.forEach((m) => { m?.map?.dispose?.(); m?.dispose?.(); });
-    }
-  });
-  model = null;
-  baseMats.clear();
-}
-
 function frameObject(obj) {
   const box = new THREE.Box3().setFromObject(obj);
   const size = new THREE.Vector3();
@@ -114,8 +299,13 @@ function frameObject(obj) {
   render();
 }
 
+function wireframeOn() {
+  return shadeMode === 'wire' || shadeMode === 'vertex';
+}
+
 function applyPresentation() {
   if (!model) return;
+  const wire = wireframeOn();
   model.traverse((o) => {
     if (!o.isMesh) return;
     const mats = Array.isArray(o.material) ? o.material : [o.material];
@@ -133,6 +323,8 @@ function applyPresentation() {
       }
     });
   });
+  if (shadeMode === 'vertex') rebuildVertexHelpers();
+  else clearVertexEdit();
   render();
 }
 
@@ -167,8 +359,6 @@ const ModelViewer = {
           scene.add(model);
           frameObject(model);
           baseMats.clear();
-          wire = false;
-          toneColor = '#e6e7ea';
           applyPresentation();
           resolve({ tris: Math.round(tris), verts, materials: mats.size });
         },
@@ -177,8 +367,15 @@ const ModelViewer = {
       );
     });
   },
-  setShade(mode) { wire = mode === 'wire'; applyPresentation(); },
-  setTone(hex) { wire = false; toneColor = hex; applyPresentation(); },
+  setShade(mode) {
+    if (mode === 'vertex' || mode === 'wire' || mode === 'solid') shadeMode = mode;
+    applyPresentation();
+  },
+  setTone(hex) {
+    shadeMode = 'solid';
+    toneColor = hex;
+    applyPresentation();
+  },
   setGrid(on) { if (grid) { grid.visible = on; render(); } },
   setSpin(on) {
     spin = on;
@@ -199,9 +396,10 @@ const ModelViewer = {
     controls.target.set(0, 0, 0);
     model.rotation.set(0, 0, 0);
     controls.update();
+    if (transformControls) transformControls.detach();
     render();
   },
-  clear() { disposeModel(); render(); }
+  clear() { disposeModel(); render(); },
 };
 
 window.ModelViewer = ModelViewer;
