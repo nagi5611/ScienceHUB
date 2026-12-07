@@ -1,6 +1,6 @@
 /* ScienceHUB 3Dスタジオ — UI
    POST /api/meshy/generate (FormData) -> {jobId}
-   GET  /api/meshy/jobs/:jobId -> {status, progress, message, glbUrl?, thumbnailUrl?, error?} */
+   GET  /api/meshy/jobs/:jobId -> {status, progress, message, glbUrl?, previewGlbUrl?, thumbnailUrl?, error?} */
 (() => {
   'use strict';
 
@@ -247,6 +247,23 @@
     return viewerReady;
   }
 
+  function waitForViewer(timeoutMs = 12000) {
+    return new Promise((resolve) => {
+      if (ensureViewer()) return resolve(true);
+      const started = Date.now();
+      const tick = () => {
+        if (ensureViewer()) return resolve(true);
+        if (Date.now() - started >= timeoutMs) return resolve(false);
+        requestAnimationFrame(tick);
+      };
+      tick();
+    });
+  }
+
+  function previewGlbUrl(result) {
+    return result.previewGlbUrl || result.glbUrl;
+  }
+
   el.shadeSeg.addEventListener('click', (e) => {
     const b = e.target.closest('button[data-shade]');
     if (!b || b.disabled) return;
@@ -288,19 +305,35 @@
   }
 
   async function present(result) {
+    stopTimer();
+    stopPolling();
+    S.busy = false;
+    lockUI(false);
     const secs = Math.max(1, Math.round((Date.now() - S.startedAt) / 1000));
     S.result = result;
     setDownload(result.glbUrl, (S.file?.name || 'model').replace(/\.[^.]+$/, '') + '.glb');
     el.srcThumb.hidden = !S.file;
+    el.empty.hidden = true;
     loader().finish('モデルができました', 'プレビューで回して確認できます');
     setStatus('ok', '完了');
     renderStats(null, secs);
 
-    const ok = ensureViewer();
-    if (!ok) return;
+    const viewUrl = previewGlbUrl(result);
+    if (!viewUrl) {
+      fail('プレビュー用のモデル URL がありません');
+      return;
+    }
+
+    const ok = await waitForViewer();
+    if (!ok) {
+      toast('3Dプレビューを初期化できませんでした。GLBをダウンロードして確認してください。');
+      setTimeout(() => hideLoader(), 1500);
+      return;
+    }
     try {
-      const info = await window.ModelViewer.load(result.glbUrl);
+      const info = await window.ModelViewer.load(viewUrl);
       lockViewer(true);
+      el.regen.disabled = false;
       renderStats(info, secs);
       toast('プレビューを表示しました', '完了');
       setTimeout(() => hideLoader(), 1500);
@@ -333,7 +366,11 @@
       if (job.status === 'succeeded') {
         stopPolling();
         if (!job.glbUrl) throw new Error('glbUrl がレスポンスに含まれていません');
-        return present({ glbUrl: job.glbUrl, thumbnailUrl: job.thumbnailUrl });
+        return present({
+          glbUrl: job.glbUrl,
+          previewGlbUrl: job.previewGlbUrl,
+          thumbnailUrl: job.thumbnailUrl,
+        });
       }
       if (job.status === 'failed') return fail(job.error);
 

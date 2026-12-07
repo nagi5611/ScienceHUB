@@ -110,7 +110,16 @@ export async function updateMeshyJob(
 }
 
 export function jobToJson(row: MeshyJobRow) {
-  return {
+  const body: {
+    status: string;
+    progress: number;
+    message: string | null;
+    phase: MeshyJobPhase;
+    glbUrl: string | null;
+    thumbnailUrl: string | null;
+    error: string | null;
+    previewGlbUrl?: string;
+  } = {
     status: row.status,
     progress: row.progress,
     message: row.message,
@@ -119,4 +128,8 @@ export function jobToJson(row: MeshyJobRow) {
     thumbnailUrl: row.thumbnail_url,
     error: row.error,
   };
+  if (row.status === "succeeded" && row.glb_url) {
+    body.previewGlbUrl = `/api/meshy/jobs/${encodeURIComponent(row.id)}/glb`;
+  }
+  return body;
 }

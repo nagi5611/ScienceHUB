@@ -20,6 +20,7 @@ import {
 } from "../../lib/meshy/input-image";
 import { getMeshyJob, insertMeshyJob } from "../../lib/meshy/jobs";
 import { advanceMeshyJob } from "../../lib/meshy/runner";
+import { streamMeshyJobGlb } from "../../lib/meshy/glb-proxy";
 
 function meshyPathSegments(path: string | string[] | undefined): string[] {
   if (Array.isArray(path)) return path.filter(Boolean);
@@ -207,6 +208,10 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
   const row = await getMeshyJob(db, jobId, access.userId);
   if (!row) {
     return jsonError("ジョブが見つかりません", 404);
+  }
+
+  if (segments[2] === "glb") {
+    return streamMeshyJobGlb(row);
   }
 
   try {
