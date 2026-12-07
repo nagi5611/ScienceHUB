@@ -24,15 +24,13 @@
     optModeName: $('#optModeName'), colorChk: $('#printWithColor'),
     tp: $('#texturePrompt'), tpCount: $('#tpCount'), tpState: $('#tpState'),
     pipelineChk: $('#runPrintPipeline'), polyLow: $('#polyLow'), polyUgc: $('#polyUgc'),
-    topoSeg: $('#topoSeg'), specGeo: $('#specGeo'), specTex: $('#specTex'), specPost: $('#specPost'),
-    submit: $('#submitBtn'), submitLabel: $('#submitLabel'), demoBtn: $('#demoBtn'),
-    emptySample: $('#emptySample'), empty: $('#emptyState'),
+    topoSeg: $('#topoSeg'), texturePromptBlock: $('#texturePromptBlock'),
+    submit: $('#submitBtn'), submitLabel: $('#submitLabel'),
+    empty: $('#emptyState'),
     genLayer: $('#genLayer'), loaderHost: $('#loaderHost'),
     srcThumb: $('#srcThumb'), srcThumbImg: $('#srcThumbImg'),
-    statusPill: $('#statusPill'), statusText: $('#statusText'),
     resetView: $('#resetView'), download: $('#downloadBtn'),
-    shadeSeg: $('#shadeSeg'), toneSeg: $('#toneSeg'),
-    gridBtn: $('#gridBtn'), spinBtn: $('#spinBtn'),
+    shadeSeg: $('#shadeSeg'),
     stats: $('#stats'), regen: $('#regenBtn'), toast: $('#toast'),
     postToolsPanel: $('#postToolsPanel'), printFixTool: $('[data-post-tool="print-fix"]')
   };
@@ -125,12 +123,16 @@
 
   $$('.mode').forEach((m) => m.querySelector('input').addEventListener('change', () => setMode(m.dataset.mode)));
 
-  el.colorChk.addEventListener('change', () => {
-    const on = el.colorChk.checked;
-    el.tp.disabled = !on || S.busy;
-    el.tpState.textContent = on ? 'カラー用のテクスチャを生成します' : 'カラーをオンにすると入力できます';
-    if (!on) el.tp.value = '';
+  function syncTexturePromptVisibility() {
+    const show = S.mode === 'print' && el.colorChk.checked;
+    if (el.texturePromptBlock) el.texturePromptBlock.hidden = !show;
+    el.tp.disabled = !show || S.busy;
+    if (!show) el.tp.value = '';
     updateCount();
+  }
+
+  el.colorChk.addEventListener('change', () => {
+    syncTexturePromptVisibility();
     setMode('print');
   });
 
@@ -149,37 +151,15 @@
 
   /* ── summary ── */
   function sync() {
-    const m = S.mode, color = el.colorChk.checked;
-    el.specGeo.textContent = m === 'print' ? 'M1'
-      : m === 'lowpoly' ? (S.topoChip === 'precise' ? 'ML2' : 'ML')
-      : 'MP';
-
-    let tex = '画像から抽出';
-    if (m === 'print') tex = color ? 'カラー生成' : 'なし（無テクスチャ）';
-    el.specTex.textContent = tex;
-    if (m !== 'print') {
-      const poly = m === 'lowpoly' ? el.polyLow.value : el.polyUgc.value;
-      const t = document.createElement('span');
-      t.className = 'tag';
-      t.textContent = `${Number(poly) ? Number(poly).toLocaleString('en-US') : 4000} 面`;
-      el.specTex.append(t);
-    } else if (color) {
-      const t = document.createElement('span');
-      t.className = 'tag acc';
-      t.textContent = el.tp.value.trim() ? '指示あり' : '指示なし';
-      el.specTex.append(t);
-    }
-    el.specPost.textContent = (m === 'print' && el.pipelineChk.checked) ? '解析 → 修復' : 'なし';
+    const m = S.mode;
+    const color = el.colorChk.checked;
+    syncTexturePromptVisibility();
     el.noOpt.classList.toggle('done', m !== 'print' || color || el.pipelineChk.checked);
     el.submit.disabled = S.busy || !S.file;
     el.submitLabel.textContent = S.busy ? '生成しています…' : '3Dモデルを生成';
   }
 
-  /* ── status ── */
-  function setStatus(kind, text) {
-    el.statusPill.className = 'status' + (kind ? ' ' + kind : '');
-    el.statusText.textContent = text;
-  }
+  function setStatus() { /* プレビュー横のステータス表示は非表示 */ }
 
   function canRunPrintFix() {
     return Boolean(S.jobId) && Boolean(S.result) && !S.result.demo && !S.simulate;
@@ -200,7 +180,6 @@
     el.tp.disabled = busy || !el.colorChk.checked;
     $$('.mode input').forEach((i) => { i.disabled = busy; });
     $$('#topoSeg button').forEach((b) => { b.disabled = busy; });
-    el.demoBtn.disabled = busy;
     el.regen.disabled = busy || !S.result;
     el.fileClear.disabled = busy;
     el.submit.dataset.loading = busy ? 'true' : 'false';
@@ -209,8 +188,7 @@
   }
 
   function lockViewer(on) {
-    [el.resetView, el.gridBtn, el.spinBtn, ...$$('#shadeSeg button'), ...$$('#toneSeg button')]
-      .forEach((b) => { b.disabled = !on; });
+    [el.resetView, ...$$('#shadeSeg button')].forEach((b) => { b.disabled = !on; });
   }
 
   function setDownload(url, name) {
@@ -285,24 +263,6 @@
     if (!b || b.disabled) return;
     $$('#shadeSeg button').forEach((x) => x.classList.toggle('on', x === b));
     window.ModelViewer?.setShade(b.dataset.shade);
-  });
-  el.toneSeg.addEventListener('click', (e) => {
-    const b = e.target.closest('button[data-tone]');
-    if (!b || b.disabled) return;
-    $$('#toneSeg button').forEach((x) => x.classList.toggle('on', x === b));
-    window.ModelViewer?.setTone(b.dataset.tone);
-  });
-  el.gridBtn.addEventListener('click', () => {
-    const on = el.gridBtn.getAttribute('aria-pressed') !== 'true';
-    el.gridBtn.setAttribute('aria-pressed', String(on));
-    el.gridBtn.classList.toggle('is-off', !on);
-    window.ModelViewer?.setGrid(on);
-  });
-  el.spinBtn.addEventListener('click', () => {
-    const on = el.spinBtn.getAttribute('aria-pressed') !== 'true';
-    el.spinBtn.setAttribute('aria-pressed', String(on));
-    el.spinBtn.classList.toggle('is-on', on);
-    window.ModelViewer?.setSpin(on);
   });
   el.resetView.addEventListener('click', () => window.ModelViewer?.reset());
   el.download.addEventListener('click', (e) => {
@@ -560,30 +520,6 @@
     }
   });
 
-  /* ── sample ── */
-  async function loadSample() {
-    const ok = ensureViewer();
-    if (!ok) return toast('3Dプレビューを読み込めませんでした');
-    el.empty.hidden = true;
-    try {
-      const info = await window.ModelViewer.load(DEMO_GLB);
-      lockViewer(true);
-      renderStats(info, null);
-      setStatus('idle', 'サンプル');
-      S.result = { glbUrl: DEMO_GLB, demo: true };
-      setDownload(DEMO_GLB, 'demo-model.glb');
-      el.regen.disabled = false;
-      el.srcThumb.hidden = true;
-      syncPostTools();
-      toast('サンプルモデルを読み込みました');
-    } catch (err) {
-      el.empty.hidden = false;
-      toast('サンプルモデルの読み込みに失敗しました');
-    }
-  }
-
-  el.demoBtn.addEventListener('click', loadSample);
-  el.emptySample.addEventListener('click', loadSample);
   el.regen.addEventListener('click', () => {
     if (S.busy) return;
     el.form.scrollIntoView({ block: 'start', behavior: 'smooth' });
@@ -596,19 +532,6 @@
   });
 
   /* ── boot ── */
-  el.toneSeg.querySelectorAll('button').forEach((b, i) => {
-    Object.assign(b.style, {
-      width: '20px', height: '20px', padding: '0', minHeight: '20px',
-      borderRadius: '50%', background: b.dataset.tone,
-      border: '1px solid rgba(16,22,36,.18)',
-      boxShadow: i === 0 ? '0 0 0 2px var(--color-surface),0 0 0 3.5px var(--color-primary)' : 'none'
-    });
-    b.addEventListener('click', () => {
-      el.toneSeg.querySelectorAll('button').forEach((x) => { x.style.boxShadow = 'none'; });
-      b.style.boxShadow = '0 0 0 2px var(--color-surface),0 0 0 3.5px var(--color-primary)';
-    });
-  });
-
   el.download.setAttribute('aria-disabled', 'true');
   el.download.classList.add('is-disabled');
   el.download.removeAttribute('href');

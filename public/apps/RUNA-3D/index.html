@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>3Dスタジオ — 画像から3Dモデル｜ScienceHUB</title>
-<meta name="description" content="1枚の画像から3Dモデル（GLB）を生成する校内ツール。">
+<meta name="description" content="1枚の画像から3Dモデル（GLB）を生成するツール。">
 <link rel="icon" href="assets/icon-192.png">
 <link rel="stylesheet" href="colors_and_type.css">
 <link rel="stylesheet" href="app.css">
@@ -126,14 +126,14 @@
             </span>
           </label>
 
-          <div class="field" style="margin-top:8px">
+          <div class="field texture-prompt-block" id="texturePromptBlock" style="margin-top:8px" hidden>
             <label class="flabel" for="texturePrompt">
               <span>テクスチャの指示</span>
               <span class="hint" id="tpCount">0 / 200</span>
             </label>
             <textarea id="texturePrompt" maxlength="200" disabled placeholder="例：つやのない白いPLA、薄い灰色の陰影、汚れなし"></textarea>
             <div class="under">
-              <span id="tpState">カラーをオンにすると入力できます</span>
+              <span id="tpState">カラー用のテクスチャを生成します</span>
             </div>
           </div>
 
@@ -144,7 +144,6 @@
               <small>印刷可否の解析のあと、メッシュの修復を続けます。時間は長くなります。</small>
             </span>
           </label>
-          <div class="note warn"><i>注意</i><span>このネットワーク上のサーバーで実行されます。生成中はタブを閉じないでください。</span></div>
         </div>
 
         <!-- lowpoly -->
@@ -182,23 +181,10 @@
         </div>
       </div>
 
-      <!-- summary -->
-      <div class="block" style="padding-top:14px">
-        <dl class="spec" id="specList" aria-live="polite">
-          <div class="spec-row"><dt>ジオメトリ</dt><dd id="specGeo">M1</dd></div>
-          <div class="spec-row"><dt>テクスチャ</dt><dd id="specTex">なし（無テクスチャ）</dd></div>
-          <div class="spec-row"><dt>後処理</dt><dd id="specPost">なし</dd></div>
-        </dl>
-      </div>
-
       <div class="submit">
         <button class="btn btn-primary btn-lg" type="submit" id="submitBtn">
           <span id="submitLabel">3Dモデルを生成</span>
         </button>
-        <div class="under"><b>目安 30秒〜3分</b>／生成中は設定を変更できません</div>
-        <div class="demo">
-          <button type="button" class="linkbtn" id="demoBtn">サンプルモデルで操作を試す</button>
-        </div>
       </div>
     </form>
 
@@ -207,7 +193,7 @@
 
       <section class="card viewer" aria-label="3Dプレビュー">
         <div class="v-h">
-          <h2>プレビュー <span class="status" id="statusPill"><span class="sdot"></span><span id="statusText">待機中</span></span></h2>
+          <h2>プレビュー</h2>
           <div class="v-actions">
             <button type="button" class="btn btn-secondary" id="resetView" disabled>視点を戻す</button>
             <a class="btn btn-primary" id="downloadBtn" aria-disabled="true" download="model.glb" href="#" role="button">GLBをダウンロード</a>
@@ -220,17 +206,6 @@
             <button type="button" class="on" data-shade="solid" disabled>ソリッド</button>
             <button type="button" data-shade="wire" disabled>ワイヤー</button>
           </div>
-          <span class="sep" aria-hidden="true"></span>
-          <span class="lbl">素材</span>
-          <div class="seg" id="toneSeg">
-            <button type="button" class="on" data-tone="#e6e7ea" disabled aria-label="マット白"></button>
-            <button type="button" data-tone="#9aa1ad" disabled aria-label="グレー"></button>
-            <button type="button" data-tone="#f38020" disabled aria-label="オレンジ"></button>
-          </div>
-          <div class="right">
-            <button type="button" class="btn btn-ghost" id="gridBtn" disabled aria-pressed="true">グリッド</button>
-            <button type="button" class="btn btn-ghost" id="spinBtn" disabled aria-pressed="false">自動回転</button>
-          </div>
         </div>
 
         <div class="canvas-wrap" id="canvasWrap">
@@ -238,8 +213,6 @@
 
           <div class="ph-empty" id="emptyState">
             <b>まだモデルがありません</b>
-            <small>左の設定で画像を選ぶと、生成の進み具合がここに表示され、完了したモデルをその場で回して確認できます。</small>
-            <button type="button" class="btn btn-secondary sample" id="emptySample">サンプルを見る</button>
           </div>
 
           <div class="gen-layer" id="genLayer" hidden>
@@ -310,7 +283,7 @@
   <div class="footer-inner">
     <div class="footer-club">
       <img src="assets/icon-192.png" alt="">
-      <div><b>松山南高校 自然科学部／3Dモデル班</b><span>ScienceHUB 3Dスタジオ — 校内利用限定</span></div>
+      <div><b>松山南高校 自然科学部／3Dモデル班</b><span>ScienceHUB 3Dスタジオ</span></div>
     </div>
   </div>
 </footer>
