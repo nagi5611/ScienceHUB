@@ -4,7 +4,6 @@
 
 import type { Env } from "../types";
 import { getFiles } from "../r2";
-import { isR2PresignConfigured, presignGetObject } from "../r2-presign";
 import { isRunaLlmAvailable } from "../3dprintmanual-qa/runa-llm";
 import { runaChatCompletion, type ChatMessage } from "../runa/openai";
 import {
@@ -92,20 +91,12 @@ function mimeForCompress(
 }
 
 /**
- * Luna vision 用: R2 presigned URL を優先し、なければ圧縮 data URI
+ * Luna vision 用: Cloudflare AI は image_url に base64 data URI のみ受け付ける
  */
 async function resolveVisionImageForLuna(
   env: Env,
   inputR2Key: string
 ): Promise<string> {
-  if (isR2PresignConfigured(env)) {
-    try {
-      return await presignGetObject(env, inputR2Key, { expiresSec: 1200 });
-    } catch (e) {
-      console.warn("meshy title: presign failed, use compressed data URI", e);
-    }
-  }
-
   const obj = await getFiles(env).get(inputR2Key);
   if (!obj) {
     throw new Error("入力画像が R2 に見つかりません");
