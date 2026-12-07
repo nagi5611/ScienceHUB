@@ -1,49 +1,69 @@
-/* ============================================================
-   ModelingLoader — モデリング待機アニメーション
-   断面スライスがリング状に立ち上がり → 中央へ収束 → ✓
-   参照デザイン: mt-loading.css / mt-loading.js（円環カード）
-   位置・不透明度は rAF がインラインで駆動（停止位置に依存しない）
-   ============================================================ */
+/* ModelingLoader — ワールド編集ローディング（8枚カード円環）を meshy-3d 用に適応 */
 (function () {
   "use strict";
 
-  const SLICES = 12;
-  const DUR_IN = 520;      // スライス登場
-  const DUR_COLLAPSE = 620;
-  const REDUCED = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const N = 8;
+  const COLORS = [
+    "#c8102e",
+    "#f4dd8c",
+    "#e85d04",
+    "#7cc1f0",
+    "#a9e6a1",
+    "#7fe0c8",
+    "#e6d8c6",
+    "#e5b4f3",
+  ];
+  const PROGRESS_LABELS = [
+    "画像を送信しています",
+    "シルエットを推定しています",
+    "ベースの形状を生成しています",
+    "面の流れを整えています",
+    "UVを展開しています",
+    "テクスチャを処理しています",
+    "GLBに書き出しています",
+    "仕上げています",
+  ];
+  const COLLAPSE_GAP_MS = 85;
+  const REDUCED =
+    window.matchMedia &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   const STAGES = {
     "image-to-3d": {
-      no: 1, of: 3, tag: "image-to-3d",
+      no: 1,
+      of: 3,
       title: "シルエットを読み取っています",
-      sub: "画像の輪郭から立体の下地をつくります"
+      sub: "画像の輪郭から立体の下地をつくります",
     },
     "print-analyze": {
-      no: 2, of: 3, tag: "print-analyze",
+      no: 2,
+      of: 3,
       title: "印刷できるかを解析しています",
-      sub: "壁の厚み・浮き・穴あきを確認します"
+      sub: "壁の厚み・浮き・穴あきを確認します",
     },
     "print-repair": {
-      no: 3, of: 3, tag: "print-repair",
+      no: 3,
+      of: 3,
       title: "メッシュを修復しています",
-      sub: "穴を塞ぎ、面の向きをそろえます"
+      sub: "穴を塞ぎ、面の向きをそろえます",
     },
     single: {
-      no: 1, of: 1, tag: "image-to-3d",
+      no: 1,
+      of: 1,
       title: "モデルを組み立てています",
-      sub: "面とテクスチャを整えています"
-    }
+      sub: "面とテクスチャを整えています",
+    },
   };
-
-  const easeOut = (t) => 1 - Math.pow(1 - t, 3);
-  const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
-  const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
   function make(tag, cls, html) {
     const n = document.createElement(tag);
     if (cls) n.className = cls;
     if (html != null) n.innerHTML = html;
     return n;
+  }
+
+  function wait(ms) {
+    return new Promise((r) => setTimeout(r, ms));
   }
 
   class ModelingLoader {
@@ -53,112 +73,82 @@
       this.stageKey = "";
       this.pct = 0;
       this.done = false;
-      this.raf = null;
-      this.parts = [];     // 各スライスの状態
-      this.collapseStart = 0;
-      this.markT = 0;
+      this.slots = [];
+      this.collapsing = false;
       this.build();
+      this.fit();
+      this._onResize = () => this.fit();
+      window.addEventListener("resize", this._onResize);
     }
 
     build() {
       const h = this.host;
       h.innerHTML = "";
       h.classList.add("ml");
-      if (this.opts.fullscreen) h.classList.add("is-full");
 
+      const wrap = make("div", "ml-stage-wrap");
       const stage = make("div", "ml-stage");
       this.stage = stage;
-      stage.append(make("div", "ml-rings"));
-      const spin = make("div", "ml-spin");
-      this.spin = spin;
-      stage.append(spin);
+      stage.append(make("div", "ml-mark", "<i>✓</i>"));
 
-      for (let i = 0; i < SLICES; i++) {
-        const blade = make("div", "ml-blade");
-        blade.style.setProperty("--a", (i * (360 / SLICES)) + "deg");
-        const slice = make("div", "ml-slice");
-        blade.append(slice);
-        spin.append(blade);
-        this.parts.push({
-          blade, slice,
-          appear: 0,        // 0..1
-          target: 0,        // 目標（進捗で決まる）
-          at: -1e9,         // 登場開始時刻
-          active: false
-        });
-      }
-
-      const mark = make("div", "ml-mark", "<i>✓</i>");
-      this.mark = mark;
-      stage.append(mark);
+      COLORS.forEach((color, i) => {
+        const slot = make("div", "ml-slot");
+        slot.style.setProperty("--a", i * 45 + "deg");
+        slot.innerHTML = `<div class="ml-card" style="background:${color}"></div>`;
+        stage.append(slot);
+        this.slots.push(slot);
+      });
+      wrap.append(stage);
 
       const desc = make("div", "ml-desc");
       desc.innerHTML =
-        `<span class="ml-pill">STEP <b>01</b><em>/</em>01</span>` +
-        `<h2 class="ml-t">準備しています</h2>` +
-        `<p class="ml-sub">数秒で始まります</p>`;
+        '<span class="ml-pill">STEP <b>01</b><em>/</em>08</span>' +
+        '<h2 class="ml-t">準備しています</h2>' +
+        '<p class="ml-sub">数秒で始まります</p>';
       this.desc = desc;
       this.pill = desc.querySelector(".ml-pill");
       this.title = desc.querySelector(".ml-t");
       this.sub = desc.querySelector(".ml-sub");
 
       const foot = make("div", "ml-foot");
-      foot.innerHTML = `<span class="ml-bar"><i></i></span><span class="ml-pct">0%</span>`;
-      this.bar = foot.querySelector(".ml-bar");
+      foot.innerHTML = '<span class="ml-bar"><i></i></span><span class="ml-pct">0%</span>';
       this.barFill = foot.querySelector(".ml-bar i");
-      this.pctEl = foot.querySelector(".ml-pct");
 
-      h.append(stage, desc, foot);
-      this.commit();
+      h.append(wrap, desc, foot);
     }
 
-    /* ── 描画：確定値を直接書く ────────────────── */
-    commit() {
-      this.parts.forEach((p, i) => {
-        const shown = p.target === 1;
-        setTimeout(() => {
-          p.slice.style.opacity = shown ? "1" : "0";
-          p.slice.style.transform = `scale(${shown ? 1 : 0.42})`;
-        }, this.collapsed ? 0 : i * 26);
-      });
-      this.mark.firstElementChild.style.transform = this.done ? "scale(1)" : "scale(0)";
-      this.mark.firstElementChild.style.opacity = this.done ? "1" : "0";
+    fit() {
+      if (!this.stage) return;
+      const host = this.host.getBoundingClientRect();
+      const max = Math.min(host.width - 24, host.height - 120, 420);
+      const s = Math.max(0.55, Math.min(1, max / 420));
+      this.stage.style.transform = "scale(" + s.toFixed(4) + ")";
     }
-
-    collapse(done) {
-      this.collapsed = true;
-      this.parts.forEach((p, i) => {
-        setTimeout(() => {
-          p.blade.style.transform = "rotate(0deg) translateY(0)";
-          p.slice.style.transform = "scale(.06)";
-          p.slice.style.opacity = "0";
-        }, i * 18);
-      });
-      setTimeout(() => {
-        this.collapsed = false;
-        this.stage.classList.add("is-done");
-        this.done = true;
-        this.mark.firstElementChild.style.transform = "scale(1)";
-        this.mark.firstElementChild.style.opacity = "1";
-        done && done();
-      }, REDUCED ? 0 : 560);
-    }
-
-    /* ── 公開 API ─────────────────────────── */
-    setRetry(fn) { this.onRetry = fn; }
 
     bumpDesc() {
-      this.desc.classList.remove("swap");
+      this.host.classList.remove("desc-swap");
       void this.desc.offsetWidth;
-      this.desc.classList.add("swap");
+      this.host.classList.add("desc-swap");
+    }
+
+    setCardsFromProgress(p) {
+      const idx = p >= 100 ? N - 1 : Math.min(N - 1, Math.max(0, Math.floor((p / 100) * N)));
+      this.slots.forEach((slot, k) => {
+        slot.classList.toggle("in", k <= idx);
+        slot.classList.toggle("is-active", k === idx && p < 100 && !this.done);
+      });
+      const barPct = p >= 100 ? 100 : ((idx + 1) / N) * 100;
+      this.barFill.style.width = barPct.toFixed(1) + "%";
+      if (!this.stageKey && this.title) {
+        this.title.textContent = PROGRESS_LABELS[idx] || PROGRESS_LABELS[0];
+      }
     }
 
     setStage(key, pct) {
       const st = STAGES[key] || STAGES.single;
       if (this.stageKey !== key) {
         this.stageKey = key;
-        this.pill.innerHTML =
-          `STEP <b>${String(st.no).padStart(2, "0")}</b><em>/</em>${String(st.of).padStart(2, "0")}`;
+        this.pill.innerHTML = `STEP <b>${String(st.no).padStart(2, "0")}</b><em>/</em>${String(st.of).padStart(2, "0")}`;
         this.title.textContent = st.title;
         this.sub.textContent = st.sub;
         this.bumpDesc();
@@ -169,23 +159,7 @@
     setProgress(pct) {
       const p = Math.max(0, Math.min(100, Number(pct) || 0));
       this.pct = p;
-      this.barFill.style.width = p + "%";
-      if (this.pctEl) this.pctEl.textContent = p >= 100 ? "100%" : Math.round(p) + "%";
-
-      const filled = p >= 100 ? SLICES : Math.floor((p / 100) * SLICES);
-      this.parts.forEach((part, i) => {
-        const shouldIn = i < filled;
-        const changed = (shouldIn ? 1 : 0) !== part.target;
-        part.target = shouldIn ? 1 : 0;
-        part.active = shouldIn && i === filled - 1 && p < 100;
-        part.slice.classList.toggle("is-active", part.active);
-        if (changed && !this.collapsed) {
-          setTimeout(() => {
-            part.slice.style.opacity = shouldIn ? "1" : "0";
-            part.slice.style.transform = `scale(${shouldIn ? 1 : 0.42})`;
-          }, i * 22);
-        }
-      });
+      if (!this.collapsing) this.setCardsFromProgress(p);
     }
 
     setMessage(text) {
@@ -195,42 +169,56 @@
       }
     }
 
+    async collapseToMark() {
+      this.collapsing = true;
+      this.slots.forEach((s) => s.classList.remove("is-active"));
+      if (REDUCED) {
+        this.slots.forEach((s) => s.classList.add("is-gone"));
+        this.stage.classList.add("is-collapsed");
+        return;
+      }
+      for (let i = 0; i < N; i++) {
+        this.slots[i].classList.add("is-gone");
+        await wait(COLLAPSE_GAP_MS);
+      }
+      await wait(420);
+      this.stage.classList.add("is-collapsed");
+      await wait(240);
+    }
+
     finish(title, sub) {
       if (this.done) return;
       this.done = true;
       this.setProgress(100);
-      this.parts.forEach((p) => {
-        p.active = false;
-        p.slice.classList.remove("is-active");
-      });
-      this.bar.classList.add("ok");
-      this.pctEl.textContent = "100%";
+      this.barFill.parentElement.classList.add("ok");
 
-      // 一瞬ためてから収束
-      setTimeout(() => {
-        this.stage.classList.add("is-still");
-        this.collapse(() => {
-          this.pill.innerHTML = `<span class="ml-ok"><i>✓</i>完了</span>`;
-          this.title.textContent = title || "モデルができました";
-          this.sub.textContent = sub || "プレビューで確認できます";
-          this.bumpDesc();
-          if (this.opts.onDone) this.opts.onDone();
-        });
-      }, REDUCED ? 0 : 220);
+      const doneTitle = title || "モデルができました";
+      const doneSub = sub || "プレビューで確認できます";
+
+      setTimeout(async () => {
+        await this.collapseToMark();
+        this.pill.innerHTML = '<span class="ml-ok"><i>✓</i>完了</span>';
+        this.title.textContent = doneTitle;
+        this.sub.textContent = doneSub;
+        this.bumpDesc();
+        if (this.opts.onDone) this.opts.onDone();
+      }, REDUCED ? 0 : 160);
     }
 
     fail(msg) {
       this.done = true;
       this.host.classList.add("is-failed");
-      this.stage.classList.add("is-still");
-      this.parts.forEach((p) => p.slice.classList.remove("is-active"));
-      this.pill.innerHTML = `<span class="ml-ok bad"><i>!</i>失敗</span>`;
+      this.slots.forEach((s) => s.classList.remove("is-active"));
+      this.pill.innerHTML = '<span class="ml-ok bad"><i>!</i>失敗</span>';
       this.title.textContent = "生成できませんでした";
       this.sub.textContent = "";
       this.bumpDesc();
 
-      const card = make("div", "ml-errcard",
-        `<b>ERROR</b>${msg || "原因が返ってきませんでした。時間をおいてもう一度試してください。"}`);
+      const card = make(
+        "div",
+        "ml-errcard",
+        `<b>ERROR</b>${msg || "原因が返ってきませんでした。時間をおいてもう一度試してください。"}`
+      );
       this.desc.append(card);
       if (this.onRetry) {
         const btn = make("button", "ml-retry", "もう一度試す");
@@ -240,34 +228,29 @@
       }
     }
 
+    setRetry(fn) {
+      this.onRetry = fn;
+    }
+
     reset() {
       this.done = false;
-      this.collapsed = false;
-      this.collapseStart = 0;
-      this.markT = 0;
-      this.host.classList.remove("is-failed");
-      this.stage.classList.remove("is-still", "is-done");
-      this.bar.classList.remove("ok");
-      this.pctEl.textContent = "0%";
-      this.barFill.style.width = "0%";
-      this.parts.forEach((p) => {
-        p.target = 0;
-        p.active = false;
-        p.blade.style.transform = "";
-        p.slice.classList.remove("is-active");
-        p.slice.style.opacity = "0";
-        p.slice.style.transform = "scale(.42)";
-      });
-      const el = this.mark.firstElementChild;
-      el.style.transform = "scale(0)";
-      el.style.opacity = "0";
-      this.desc.querySelector(".ml-errcard")?.remove();
-      this.desc.querySelector(".ml-retry")?.remove();
+      this.collapsing = false;
       this.stageKey = "";
       this.pct = 0;
+      this.host.classList.remove("is-failed");
+      this.stage.classList.remove("is-collapsed");
+      this.barFill.parentElement.classList.remove("ok");
+      this.barFill.style.width = "0%";
+      this.slots.forEach((s) => s.classList.remove("in", "is-active", "is-gone"));
+      this.desc.querySelector(".ml-errcard")?.remove();
+      this.desc.querySelector(".ml-retry")?.remove();
+      this.pill.innerHTML = 'STEP <b>01</b><em>/</em>08';
+      this.title.textContent = "準備しています";
+      this.sub.textContent = "数秒で始まります";
     }
 
     destroy() {
+      window.removeEventListener("resize", this._onResize);
       this.host.innerHTML = "";
     }
   }
