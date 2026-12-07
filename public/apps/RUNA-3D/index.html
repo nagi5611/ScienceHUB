@@ -342,6 +342,44 @@
             </span>
           </button>
         </div>
+
+        <div class="retexture-panel" id="retexturePanel" hidden>
+          <div class="retexture-panel-h">
+            <h3>AIテクスチャの指定</h3>
+            <p class="retexture-panel-sub">Meshy では<strong>文字</strong>か<strong>参照画像</strong>のどちらか一方だけ使えます（同時不可）。</p>
+          </div>
+          <div class="img-input-seg retexture-mode-seg" id="retextureModeSeg" role="radiogroup" aria-label="テクスチャの指定方法">
+            <button type="button" class="img-input-seg-btn on" data-retexture-mode="prompt" aria-pressed="true">文字で指定</button>
+            <button type="button" class="img-input-seg-btn" data-retexture-mode="image" aria-pressed="false">画像で指定</button>
+          </div>
+          <div class="retexture-pane" id="retexturePromptPane">
+            <label class="flabel" for="retexturePrompt">質感の指示 <span class="opt">Meshy 7</span></label>
+            <textarea id="retexturePrompt" maxlength="800" rows="3" placeholder="例：つや消しの白いプラスチック、薄い汚れなし / 青緑の酸化した青銅"></textarea>
+            <p class="field-hint"><span id="retexturePromptCount">0</span> / 800</p>
+          </div>
+          <div class="retexture-pane" id="retextureImagePane" hidden>
+            <p class="field-hint">参照画像の見た目をモデルに焼き付けます（Meshy N1・2K）。</p>
+            <label class="retexture-check">
+              <input type="checkbox" id="retextureUseJobImage">
+              このモデル生成時の入力画像を使う（複数視点のときはそのまま複数参照）
+            </label>
+            <div class="retexture-ref-divider">または</div>
+            <label class="drop retexture-ref-drop" id="retextureRefDrop" for="retextureRefInput" tabindex="0">
+              <b>参照画像を選ぶ</b>
+              <small>JPG・PNG・WebP／20MBまで</small>
+              <input class="vh" type="file" id="retextureRefInput" accept="image/jpeg,image/png,image/webp">
+            </label>
+            <div class="retexture-ref-card" id="retextureRefCard" hidden>
+              <span class="retexture-ref-thumb"><img id="retextureRefThumb" alt=""></span>
+              <span class="retexture-ref-meta" id="retextureRefMeta">—</span>
+              <button type="button" class="btn btn-ghost file-x" id="retextureRefClear" aria-label="参照画像を取り消す">×</button>
+            </div>
+          </div>
+          <div class="retexture-actions">
+            <button type="button" class="btn btn-secondary" id="retextureCancel">キャンセル</button>
+            <button type="button" class="btn btn-primary" id="retextureApply">テクスチャを適用</button>
+          </div>
+        </div>
       </section>
 
     </div>
