@@ -26,7 +26,8 @@ function terminalFailed(task: MeshyTask): string {
 export async function advanceMeshyJob(
   db: D1Database,
   apiKey: string,
-  row: MeshyJobRow
+  row: MeshyJobRow,
+  depth = 0
 ): Promise<ReturnType<typeof jobToJson>> {
   if (row.status === "succeeded" || row.status === "failed") {
     return jobToJson(row);
@@ -116,8 +117,8 @@ export async function advanceMeshyJob(
   }
 
   const updated = await getMeshyJob(db, row.id, row.user_id);
-  if (updated && updated.status === "running") {
-    return advanceMeshyJob(db, apiKey, updated);
+  if (updated && updated.status === "running" && depth < 4) {
+    return advanceMeshyJob(db, apiKey, updated, depth + 1);
   }
   return jobToJson(updated!);
 }

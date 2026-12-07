@@ -96,42 +96,65 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     return jsonError("テクスチャプロンプトはカラー印刷時のみ使えます", 400);
   }
 
-  const mime = file.type || "image/png";
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  const imageDataUri = toDataUri(mime, bytes);
-
-  const body = buildImageTo3dBody({
-    mode,
-    imageDataUri,
-    texturePrompt,
-    printWithColor,
-    smartTopology,
-    targetPolycount,
-  });
-
-  let created;
   try {
-    created = await meshyCreate(apiKey, "/openapi/v2/image-to-3d", body);
+    const mime = file.type || "image/png";
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let imageDataUri: string;
+    try {
+      imageDataUri = toDataUri(mime, bytes);
+    } catch (e) {
+      return jsonError(
+        e instanceof Error
+          ? `画像の変換に失敗しました: ${e.message}`
+          : "画像の変換に失敗しました",
+        413
+      );
+    }
+
+    const body = buildImageTo3dBody({
+      mode,
+      imageDataUri,
+      texturePrompt,
+      printWithColor,
+      smartTopology,
+      targetPolycount,
+    });
+
+    let created;
+    try {
+      created = await meshyCreate(apiKey, "/openapi/v2/image-to-3d", body);
+    } catch (e) {
+      return jsonError(
+        e instanceof Error ? e.message : "Meshy リクエストに失敗しました",
+        502
+      );
+    }
+
+    const meshyTaskId = created.task?.id;
+    if (!meshyTaskId) {
+      return jsonError("Meshy がタスク ID を返しませんでした", 502);
+    }
+
+    const jobId = createId("meshy_job");
+    const db = getDb(context.env);
+    await insertMeshyJob(db, {
+      id: jobId,
+      userId: access.userId,
+      payload: {
+        mode,
+        runPrintPipeline: mode === "print" && runPrintPipeline,
+      },
+      activeTaskId: meshyTaskId,
+    });
+
+    return Response.json({ jobId });
   } catch (e) {
+    console.error("meshy generate failed:", e);
     return jsonError(
-      e instanceof Error ? e.message : "Meshy リクエストに失敗しました",
-      502
+      e instanceof Error ? e.message : "生成リクエストの処理に失敗しました",
+      500
     );
   }
-
-  const jobId = createId("meshy_job");
-  const db = getDb(context.env);
-  await insertMeshyJob(db, {
-    id: jobId,
-    userId: access.userId,
-    payload: {
-      mode,
-      runPrintPipeline: mode === "print" && runPrintPipeline,
-    },
-    activeTaskId: created.task.id,
-  });
-
-  return Response.json({ jobId });
 };
 
 export const onRequestGet: PagesFunction<Env> = async (context) => {

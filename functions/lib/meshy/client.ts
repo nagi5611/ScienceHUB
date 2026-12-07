@@ -55,13 +55,19 @@ export async function meshyGetTask(
   return task;
 }
 
+/** Workers 向け: 巨大画像でも spread / 単一バイナリ文字列で落ちない Base64 data URI */
 export function toDataUri(mime: string, bytes: Uint8Array): string {
-  let binary = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  const chunkSize = 0x8000;
+  let base64 = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    let binary = "";
+    for (let j = 0; j < slice.length; j++) {
+      binary += String.fromCharCode(slice[j]!);
+    }
+    base64 += btoa(binary);
   }
-  return `data:${mime};base64,${btoa(binary)}`;
+  return `data:${mime};base64,${base64}`;
 }
 
 export function buildImageTo3dBody(opts: {
