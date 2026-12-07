@@ -1,13 +1,13 @@
-/* ScienceHUB 3Dスタジオ — UI
-   POST /api/meshy/generate (FormData) -> {jobId}
-   POST /api/meshy/jobs/:jobId/print-fix -> job JSON（生成後の印刷修正）
-   GET  /api/meshy/jobs/:jobId -> {status, progress, message, glbUrl?, previewGlbUrl?, thumbnailUrl?, error?} */
+/* ScienceHUB 3Dスタジオ — UI（生成は /api/meshy 経由、GLB は R2 経由で配信）
+   POST /api/meshy/generate -> { jobId }（Workers が Meshy + R2 をバックグラウンド処理）
+   GET  /api/meshy/jobs/:jobId -> D1 上の状態（実行はサーバー側） */
 (() => {
   'use strict';
 
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
   const DEMO_GLB = 'assets/demo-model.glb';
+  const JOB_STORAGE_KEY = 'runa3d_active_job';
 
   const S = {
     file: null, fileUrl: null, mode: 'print', topoChip: 'standard',
@@ -351,6 +351,52 @@
     }
   }
 
+  function rememberJobId(id) {
+    if (id) sessionStorage.setItem(JOB_STORAGE_KEY, id);
+    else sessionStorage.removeItem(JOB_STORAGE_KEY);
+  }
+
+  /** タブ再開時に進行中／完了ジョブを復帰する */
+  async function resumeActiveJob() {
+    const id = sessionStorage.getItem(JOB_STORAGE_KEY);
+    if (!id || S.busy) return;
+    S.jobId = id;
+    try {
+      const res = await fetch(`/api/meshy/jobs/${encodeURIComponent(id)}`, {
+        credentials: 'include',
+        headers: { Accept: 'application/json' },
+      });
+      if (!res.ok) {
+        rememberJobId(null);
+        return;
+      }
+      const job = await res.json();
+      if (job.status === 'running') {
+        S.busy = true;
+        S.startedAt = Date.now();
+        lockUI(true);
+        showLoader();
+        setStatus('running', '生成中');
+        loader().setMessage(job.message || 'サーバーで処理を続けています…');
+        const stage = stageOf(job);
+        loader().setStage(stage, Number(job.progress) || 2);
+        S.pollTimer = setTimeout(poll, 800);
+        toast('進行中の生成を再開しました');
+      } else if (job.status === 'succeeded' && job.glbUrl) {
+        await present({
+          glbUrl: job.glbUrl,
+          previewGlbUrl: job.previewGlbUrl,
+          thumbnailUrl: job.thumbnailUrl,
+        });
+        toast('完了したモデルを表示しました');
+      } else if (job.status === 'failed') {
+        rememberJobId(null);
+      }
+    } catch {
+      /* 無視 */
+    }
+  }
+
   /* ── polling ── */
   function stopPolling() { clearTimeout(S.pollTimer); S.pollTimer = null; }
 
@@ -371,8 +417,11 @@
       if (!res.ok) throw new Error(`status ${res.status}`);
       const job = await res.json();
 
+      if (job.jobId) S.jobId = job.jobId;
+
       if (job.status === 'succeeded') {
         stopPolling();
+        rememberJobId(S.jobId);
         if (!job.glbUrl) throw new Error('glbUrl がレスポンスに含まれていません');
         return present({
           glbUrl: job.glbUrl,
@@ -380,7 +429,10 @@
           thumbnailUrl: job.thumbnailUrl,
         });
       }
-      if (job.status === 'failed') return fail(job.error);
+      if (job.status === 'failed') {
+        rememberJobId(null);
+        return fail(job.error);
+      }
 
       const stage = stageOf(job);
       let pct = Number(job.progress) || 3;
@@ -395,6 +447,7 @@
   }
 
   function fail(msg) {
+    rememberJobId(null);
     stopPolling();
     stopTimer();
     S.busy = false;
@@ -542,7 +595,8 @@
       }
       if (!data.jobId) throw new Error('jobId が返りませんでした');
       S.jobId = data.jobId;
-      loader().setMessage('生成サーバーが処理を開始しました…');
+      rememberJobId(S.jobId);
+      loader().setMessage('サーバーで生成を開始しました…');
       S.pollTimer = setTimeout(poll, 1200);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -570,4 +624,5 @@
   lockViewer(false);
   updateCount();
   syncPostTools();
+  resumeActiveJob();
 })();

@@ -19,8 +19,10 @@ import {
   uploadMeshyInputImage,
 } from "../../lib/meshy/input-image";
 import { getMeshyJob, insertMeshyJob } from "../../lib/meshy/jobs";
-import { advanceMeshyJob } from "../../lib/meshy/runner";
+import { runMeshyJobUntilSettled } from "../../lib/meshy/background";
+import { jobToJson } from "../../lib/meshy/jobs";
 import { startJobPrintFix } from "../../lib/meshy/print-fix";
+import { generateMeshyJobTitle } from "../../lib/meshy/title-generate";
 import { streamMeshyJobGlb } from "../../lib/meshy/glb-proxy";
 
 function meshyPathSegments(path: string | string[] | undefined): string[] {
@@ -52,6 +54,44 @@ async function requireMeshyAccess(
   return { userId: auth.id };
 }
 
+function scheduleMeshyJobWorker(
+  context: Parameters<PagesFunction<Env>>[0],
+  jobId: string,
+  userId: string
+): void {
+  context.waitUntil(
+    runMeshyJobUntilSettled(context.env, jobId, userId).catch((e) => {
+      console.error("meshy job worker failed:", jobId, e);
+    })
+  );
+}
+
+async function handleGenerateTitle(
+  context: Parameters<PagesFunction<Env>>[0],
+  jobId: string,
+  access: { userId: string }
+): Promise<Response> {
+  const db = getDb(context.env);
+  const row = await getMeshyJob(db, jobId, access.userId);
+  if (!row) {
+    return jsonError("ジョブが見つかりません", 404);
+  }
+
+  try {
+    const generated = await generateMeshyJobTitle(context.env, db, row);
+    const updated = await getMeshyJob(db, jobId, access.userId);
+    return Response.json({
+      title: generated.title,
+      chatLogId: generated.chatLogId,
+      job: updated ? jobToJson(updated) : null,
+    });
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : "タイトル生成に失敗しました";
+    const status = /未設定|紐づいていません/.test(msg) ? 503 : 502;
+    return jsonError(msg, status);
+  }
+}
+
 async function handlePrintFix(
   context: Parameters<PagesFunction<Env>>[0],
   jobId: string,
@@ -72,8 +112,8 @@ async function handlePrintFix(
 
   try {
     const working = await startJobPrintFix(db, apiKey, row);
-    const body = await advanceMeshyJob(db, apiKey, working);
-    return Response.json(body);
+    scheduleMeshyJobWorker(context, jobId, access.userId);
+    return Response.json(jobToJson(working));
   } catch (e) {
     const msg = e instanceof Error ? e.message : "印刷修正の開始に失敗しました";
     const status = /のみ|保存されていません/.test(msg) ? 400 : 502;
@@ -88,6 +128,9 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   const segments = meshyPathSegments(context.params.path);
   if (segments[0] === "jobs" && segments[1] && segments[2] === "print-fix") {
     return handlePrintFix(context, segments[1], access);
+  }
+  if (segments[0] === "jobs" && segments[1] && segments[2] === "generate-title") {
+    return handleGenerateTitle(context, segments[1], access);
   }
   if (segments.join("/") !== "generate") {
     return jsonError("Not found", 404);
@@ -207,6 +250,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       activeTaskId: meshyTaskId,
     });
 
+    scheduleMeshyJobWorker(context, jobId, access.userId);
+
     return Response.json({ jobId });
   } catch (e) {
     const err = e instanceof Error ? e : new Error(String(e));
@@ -230,13 +275,6 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
   }
   const jobId = segments[1];
 
-  let apiKey: string;
-  try {
-    apiKey = meshyApiKey(context.env);
-  } catch (e) {
-    return jsonError(e instanceof Error ? e.message : "設定エラー", 503);
-  }
-
   const db = getDb(context.env);
   const row = await getMeshyJob(db, jobId, access.userId);
   if (!row) {
@@ -244,16 +282,12 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
   }
 
   if (segments[2] === "glb") {
-    return streamMeshyJobGlb(row);
+    return streamMeshyJobGlb(context.env, row);
   }
 
-  try {
-    const body = await advanceMeshyJob(db, apiKey, row);
-    return Response.json(body);
-  } catch (e) {
-    return jsonError(
-      e instanceof Error ? e.message : "ジョブの更新に失敗しました",
-      502
-    );
+  if (row.status === "running") {
+    scheduleMeshyJobWorker(context, jobId, access.userId);
   }
+
+  return Response.json(jobToJson(row));
 };
