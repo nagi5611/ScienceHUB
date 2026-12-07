@@ -15,7 +15,8 @@
     mode: 'print', topoChip: 'standard',
     jobId: null, busy: false, result: null,
     startedAt: 0, elapsedTimer: null, pollTimer: null,
-    simulate: false, stage: 'single', lastPct: 0, loader: null
+    simulate: false, stage: 'single', lastPct: 0, loader: null,
+    retextureMode: 'prompt', retextureRefFile: null, retextureRefUrl: null,
   };
 
   const MULTI_VIEW_LABELS = ['正面', '2枚目', '3枚目', '4枚目'];
@@ -46,6 +47,21 @@
     printFixTool: $('[data-post-tool="print-fix"]'),
     uvUnwrapTool: $('[data-post-tool="uv-unwrap"]'),
     retextureTool: $('[data-post-tool="retexture"]'),
+    retexturePanel: $('#retexturePanel'),
+    retextureModeSeg: $('#retextureModeSeg'),
+    retexturePromptPane: $('#retexturePromptPane'),
+    retextureImagePane: $('#retextureImagePane'),
+    retexturePrompt: $('#retexturePrompt'),
+    retexturePromptCount: $('#retexturePromptCount'),
+    retextureUseJobImage: $('#retextureUseJobImage'),
+    retextureRefDrop: $('#retextureRefDrop'),
+    retextureRefInput: $('#retextureRefInput'),
+    retextureRefCard: $('#retextureRefCard'),
+    retextureRefThumb: $('#retextureRefThumb'),
+    retextureRefMeta: $('#retextureRefMeta'),
+    retextureRefClear: $('#retextureRefClear'),
+    retextureCancel: $('#retextureCancel'),
+    retextureApply: $('#retextureApply'),
   };
 
   /* ── toast ── */
@@ -824,13 +840,14 @@
     syncPostTools();
   }
 
-  async function startJobPostProcess(endpoint, { loaderStage, startMessage, failLabel, jsonBody }) {
+  async function startJobPostProcess(endpoint, { loaderStage, startMessage, failLabel, jsonBody, formData }) {
     if (!canRunPostTool() || S.busy) return;
 
     S.busy = true;
     S.startedAt = Date.now();
     S.lastPct = loaderStage === 'print-analyze' ? 80 : 15;
     S.stage = loaderStage;
+    closeRetexturePanel();
     lockUI(true);
     lockViewer(false);
     showLoader();
@@ -843,7 +860,9 @@
     try {
       const headers = { Accept: 'application/json' };
       const fetchInit = { method: 'POST', credentials: 'include', headers };
-      if (jsonBody) {
+      if (formData) {
+        fetchInit.body = formData;
+      } else if (jsonBody) {
         headers['Content-Type'] = 'application/json';
         fetchInit.body = JSON.stringify(jsonBody);
       }
@@ -900,33 +919,125 @@
     });
   }
 
-  async function startRetexture() {
-    if (!canRunPostTool() || S.busy) return;
-    const texturePrompt = window.prompt(
-      'テクスチャの指示を入力してください（例：つや消しの白、青い金属、木目）',
-      ''
-    );
-    const trimmed = (texturePrompt || '').trim();
-    let useSourceImage = false;
-    if (!trimmed) {
-      if (!S.file) {
-        toast('指示文を入力するか、画像付きで生成したモデルで試してください');
-        return;
-      }
-      if (!window.confirm('指示文なしで、生成時の入力画像を参照してテクスチャを作りますか？')) {
-        return;
-      }
-      useSourceImage = true;
-    } else if (S.file && window.confirm('生成時の入力画像もスタイル参照に使いますか？')) {
-      useSourceImage = true;
+  function updateRetexturePromptCount() {
+    const n = (el.retexturePrompt?.value || '').length;
+    if (el.retexturePromptCount) el.retexturePromptCount.textContent = String(n);
+  }
+
+  function clearRetextureRefFile() {
+    if (S.retextureRefUrl) URL.revokeObjectURL(S.retextureRefUrl);
+    S.retextureRefFile = null;
+    S.retextureRefUrl = null;
+    if (el.retextureRefInput) el.retextureRefInput.value = '';
+    if (el.retextureRefCard) el.retextureRefCard.hidden = true;
+    if (el.retextureRefDrop) el.retextureRefDrop.hidden = false;
+    if (el.retextureRefThumb) el.retextureRefThumb.removeAttribute('src');
+  }
+
+  function setRetextureRefFile(file) {
+    if (!file || !validateImageFile(file)) return;
+    clearRetextureRefFile();
+    S.retextureRefFile = file;
+    S.retextureRefUrl = URL.createObjectURL(file);
+    if (el.retextureRefThumb) el.retextureRefThumb.src = S.retextureRefUrl;
+    if (el.retextureRefMeta) {
+      el.retextureRefMeta.textContent = `${file.name} · ${fmtBytes(file.size)}`;
     }
+    if (el.retextureRefCard) el.retextureRefCard.hidden = false;
+    if (el.retextureRefDrop) el.retextureRefDrop.hidden = true;
+    if (el.retextureUseJobImage) el.retextureUseJobImage.checked = false;
+  }
+
+  function setRetextureMode(mode) {
+    const next = mode === 'image' ? 'image' : 'prompt';
+    S.retextureMode = next;
+    $$('[data-retexture-mode]', el.retextureModeSeg).forEach((btn) => {
+      const on = btn.dataset.retextureMode === next;
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    if (el.retexturePromptPane) el.retexturePromptPane.hidden = next !== 'prompt';
+    if (el.retextureImagePane) el.retextureImagePane.hidden = next !== 'image';
+  }
+
+  function resetRetextureForm() {
+    setRetextureMode('prompt');
+    if (el.retexturePrompt) el.retexturePrompt.value = '';
+    updateRetexturePromptCount();
+    if (el.retextureUseJobImage) {
+      el.retextureUseJobImage.checked = Boolean(primaryImageFile() || S.files?.length);
+    }
+    clearRetextureRefFile();
+  }
+
+  function closeRetexturePanel() {
+    if (el.retexturePanel) el.retexturePanel.hidden = true;
+    el.retextureTool?.classList.remove('is-open');
+  }
+
+  function openRetexturePanel() {
+    if (!el.retexturePanel) return;
+    resetRetextureForm();
+    el.retexturePanel.hidden = false;
+    el.retextureTool?.classList.add('is-open');
+    el.retexturePrompt?.focus();
+  }
+
+  function toggleRetexturePanel() {
+    if (!canRunPostTool() || S.busy) return;
+    if (el.retexturePanel?.hidden) openRetexturePanel();
+    else closeRetexturePanel();
+  }
+
+  function submitRetextureFromPanel() {
+    if (!canRunPostTool() || S.busy) return;
+    const fd = new FormData();
+    if (S.retextureMode === 'prompt') {
+      const trimmed = (el.retexturePrompt?.value || '').trim();
+      if (!trimmed) {
+        toast('質感の指示を入力してください', '未入力');
+        el.retexturePrompt?.focus();
+        return;
+      }
+      fd.append('texturePrompt', trimmed);
+    } else {
+      const useJob = el.retextureUseJobImage?.checked === true;
+      const file = S.retextureRefFile;
+      if (!useJob && !file) {
+        toast('生成時画像にチェックするか、参照画像を選んでください');
+        return;
+      }
+      if (useJob) fd.append('useSourceImage', 'true');
+      if (file) fd.append('referenceImage', file, file.name);
+    }
+    closeRetexturePanel();
     return startJobPostProcess('retexture', {
       loaderStage: 'retexture',
       startMessage: 'AI テクスチャを開始しています…',
       failLabel: 'AIテクスチャ',
-      jsonBody: { texturePrompt: trimmed, useSourceImage },
+      formData: fd,
     });
   }
+
+  el.retexturePrompt?.addEventListener('input', updateRetexturePromptCount);
+  el.retextureModeSeg?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-retexture-mode]');
+    if (!btn || S.busy) return;
+    setRetextureMode(btn.dataset.retextureMode);
+  });
+  el.retextureUseJobImage?.addEventListener('change', () => {
+    if (el.retextureUseJobImage.checked) clearRetextureRefFile();
+  });
+  el.retextureRefInput?.addEventListener('change', () => {
+    const f = el.retextureRefInput.files?.[0];
+    if (f) setRetextureRefFile(f);
+  });
+  el.retextureRefDrop?.addEventListener('click', (e) => {
+    if (e.target !== el.retextureRefInput) el.retextureRefInput?.click();
+  });
+  el.retextureRefClear?.addEventListener('click', clearRetextureRefFile);
+  el.retextureCancel?.addEventListener('click', closeRetexturePanel);
+  el.retextureApply?.addEventListener('click', () => { void submitRetextureFromPanel(); });
 
   /* ── simulate (バックエンド無しのプレビュー用) ── */
   const SIM = [
@@ -1047,7 +1158,7 @@
 
   el.printFixTool?.addEventListener('click', () => { void startPrintFix(); });
   el.uvUnwrapTool?.addEventListener('click', () => { void startUvUnwrap(); });
-  el.retextureTool?.addEventListener('click', () => { void startRetexture(); });
+  el.retextureTool?.addEventListener('click', () => { toggleRetexturePanel(); });
   $$('[data-post-tool].is-soon').forEach((btn) => {
     btn.addEventListener('click', () => toast('このツールは準備中です'));
   });

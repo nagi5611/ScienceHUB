@@ -31,7 +31,10 @@ import { deleteMeshyJobForUser } from "../../lib/meshy/job-delete";
 import { runMeshyJobUntilSettled } from "../../lib/meshy/background";
 import { startJobPrintFix } from "../../lib/meshy/print-fix";
 import { startJobUvUnwrap } from "../../lib/meshy/uv-unwrap";
-import { startJobRetexture } from "../../lib/meshy/retexture";
+import {
+  startJobRetexture,
+  uploadRetextureReferenceImage,
+} from "../../lib/meshy/retexture";
 
 const MAX_JOB_TITLE_LEN = 48;
 import { generateMeshyJobTitle } from "../../lib/meshy/title-generate";
@@ -188,33 +191,70 @@ async function handleRetexture(
   jobId: string,
   access: { userId: string }
 ): Promise<Response> {
-  let body: {
-    texturePrompt?: unknown;
-    useSourceImage?: unknown;
-    textureModel?: unknown;
-  };
-  try {
-    body = (await context.request.json()) as typeof body;
-  } catch {
-    body = {};
+  const contentType = context.request.headers.get("content-type") ?? "";
+  let texturePrompt = "";
+  let useSourceImage = false;
+  let referenceImageUrl = "";
+
+  if (contentType.includes("multipart/form-data")) {
+    let formData: FormData;
+    try {
+      formData = await context.request.formData();
+    } catch {
+      return jsonError("multipart の読み取りに失敗しました", 400);
+    }
+    texturePrompt = formData.get("texturePrompt")?.toString().trim() ?? "";
+    useSourceImage =
+      formData.get("useSourceImage") === "true" ||
+      formData.get("useSourceImage") === "1";
+    const ref = formData.get("referenceImage");
+    if (ref instanceof File && ref.size > 0) {
+      if (ref.size > 20 * 1024 * 1024) {
+        return jsonError("参照画像は 20MB 以下にしてください", 400);
+      }
+      const mime = ref.type || "image/png";
+      if (!RUNA3D_IMAGE_TYPES.has(mime)) {
+        return jsonError("JPG・PNG・WebP のみ対応しています", 400);
+      }
+      try {
+        const bytes = new Uint8Array(await ref.arrayBuffer());
+        referenceImageUrl = await uploadRetextureReferenceImage(
+          context.env,
+          context.request,
+          bytes,
+          mime
+        );
+      } catch (e) {
+        return jsonError(
+          e instanceof Error ? e.message : "参照画像のアップロードに失敗しました",
+          502
+        );
+      }
+    }
+  } else {
+    let body: { texturePrompt?: unknown; useSourceImage?: unknown };
+    try {
+      body = (await context.request.json()) as typeof body;
+    } catch {
+      body = {};
+    }
+    texturePrompt =
+      typeof body.texturePrompt === "string" ? body.texturePrompt.trim() : "";
+    useSourceImage = body.useSourceImage === true;
   }
 
-  const texturePrompt =
-    typeof body.texturePrompt === "string" ? body.texturePrompt : "";
-  const useSourceImage = body.useSourceImage === true;
-  const textureModelRaw = body.textureModel?.toString() ?? "meshy-n1";
-  const textureModel =
-    textureModelRaw === "meshy-7" ||
-    textureModelRaw === "meshy-n1" ||
-    textureModelRaw === "meshy-6-lite"
-      ? textureModelRaw
-      : "meshy-n1";
+  if (referenceImageUrl && texturePrompt) {
+    return jsonError(
+      "テキストと参照画像は同時には送れません。どちらか一方を選んでください",
+      400
+    );
+  }
 
   return handlePostProcessStart(context, jobId, access, (db, apiKey, row) =>
     startJobRetexture(context.env, db, apiKey, row!, {
-      texturePrompt,
-      useSourceImage,
-      textureModel,
+      texturePrompt: referenceImageUrl ? "" : texturePrompt,
+      textureImageUrl: referenceImageUrl || undefined,
+      useSourceImage: referenceImageUrl ? false : useSourceImage,
     })
   );
 }
