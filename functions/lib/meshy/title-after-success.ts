@@ -5,6 +5,7 @@
 import type { Env } from "../types";
 import { getMeshyJob, updateMeshyJob } from "./jobs";
 import { generateMeshyJobTitle } from "./title-generate";
+import { isMeshyFallbackTitle } from "./title-fallback";
 
 function fallbackTitle(createdAtSec: number): string {
   const d = new Date(createdAtSec * 1000);
@@ -23,20 +24,22 @@ export async function ensureMeshyJobTitleAfterSuccess(
 ): Promise<void> {
   const row = await getMeshyJob(db, jobId, userId);
   if (!row || row.status !== "succeeded") return;
-  if (row.title?.trim()) return;
+  if (row.title?.trim() && !isMeshyFallbackTitle(row.title)) return;
 
   try {
     await generateMeshyJobTitle(env, db, row);
     return;
   } catch (e) {
-    console.error("meshy title generation failed:", jobId, e);
+    const msg = e instanceof Error ? e.message : String(e);
+    console.error("meshy title generation failed:", jobId, msg);
   }
 
-  if (row.title?.trim()) return;
+  const after = await getMeshyJob(db, jobId, userId);
+  if (after?.title?.trim() && !isMeshyFallbackTitle(after.title)) return;
 
-  const ts = Math.floor(Date.now() / 1000);
+  const createdAt = after?.created_at ?? row.created_at;
   await updateMeshyJob(db, jobId, {
-    title: fallbackTitle(row.created_at),
-    title_generated_at: ts,
+    title: fallbackTitle(createdAt),
+    title_generated_at: null,
   });
 }
