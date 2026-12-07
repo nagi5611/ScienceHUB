@@ -145,8 +145,8 @@ function rebuildVertexHelpers() {
   pointsGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
 
   const span = modelWorldSpan();
-  const pointSize = THREE.MathUtils.clamp(span * 0.016, 0.006, 0.045);
-  raycaster.params.Points.threshold = pointSize * 1.4;
+  const pointSize = THREE.MathUtils.clamp(span * 0.024, 0.009, 0.065);
+  raycaster.params.Points.threshold = pointSize * 1.35;
 
   const mat = new THREE.PointsMaterial({
     color: 0xf97316,
