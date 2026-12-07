@@ -3,6 +3,10 @@
  */
 
 import { createId } from "../types";
+import {
+  RUNA_3D_JOB_CHAT_LOGS_TABLE,
+  RUNA_3D_JOBS_TABLE,
+} from "../runa-3d/names";
 
 export interface MeshyChatLogMessage {
   role: "system" | "user" | "assistant";
@@ -36,7 +40,7 @@ export async function getMeshyJobChatLog(
 ): Promise<MeshyJobChatLogRow | null> {
   return db
     .prepare(
-      `SELECT * FROM meshy_job_chat_logs WHERE job_id = ? AND user_id = ? LIMIT 1`
+      `SELECT * FROM ${RUNA_3D_JOB_CHAT_LOGS_TABLE} WHERE job_id = ? AND user_id = ? LIMIT 1`
     )
     .bind(jobId, userId)
     .first<MeshyJobChatLogRow>();
@@ -51,18 +55,20 @@ export async function ensureMeshyJobChatLog(
   const existing = await getMeshyJobChatLog(db, jobId, userId);
   if (existing) return existing;
 
-  const id = createId("meshy_chat");
+  const id = createId("runa3d_chat");
   const ts = Math.floor(Date.now() / 1000);
   await db
     .prepare(
-      `INSERT INTO meshy_job_chat_logs (id, user_id, job_id, messages_json, created_at, updated_at)
+      `INSERT INTO ${RUNA_3D_JOB_CHAT_LOGS_TABLE} (id, user_id, job_id, messages_json, created_at, updated_at)
        VALUES (?, ?, ?, '[]', ?, ?)`
     )
     .bind(id, userId, jobId, ts, ts)
     .run();
 
   await db
-    .prepare(`UPDATE meshy_jobs SET chat_log_id = ?, updated_at = ? WHERE id = ? AND user_id = ?`)
+    .prepare(
+      `UPDATE ${RUNA_3D_JOBS_TABLE} SET chat_log_id = ?, updated_at = ? WHERE id = ? AND user_id = ?`
+    )
     .bind(id, ts, jobId, userId)
     .run();
 
@@ -80,7 +86,9 @@ export async function appendMeshyChatLogMessage(
   message: Omit<MeshyChatLogMessage, "createdAt"> & { createdAt?: number }
 ): Promise<void> {
   const row = await db
-    .prepare(`SELECT * FROM meshy_job_chat_logs WHERE id = ? AND user_id = ? LIMIT 1`)
+    .prepare(
+      `SELECT * FROM ${RUNA_3D_JOB_CHAT_LOGS_TABLE} WHERE id = ? AND user_id = ? LIMIT 1`
+    )
     .bind(logId, userId)
     .first<MeshyJobChatLogRow>();
   if (!row) {
@@ -97,7 +105,7 @@ export async function appendMeshyChatLogMessage(
   const ts = Math.floor(Date.now() / 1000);
   await db
     .prepare(
-      `UPDATE meshy_job_chat_logs SET messages_json = ?, updated_at = ? WHERE id = ?`
+      `UPDATE ${RUNA_3D_JOB_CHAT_LOGS_TABLE} SET messages_json = ?, updated_at = ? WHERE id = ?`
     )
     .bind(JSON.stringify(messages), ts, logId)
     .run();

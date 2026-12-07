@@ -18,6 +18,7 @@ import {
   type MeshyJobRow,
 } from "./jobs";
 import { persistJobGlbToR2 } from "./output-storage";
+import { persistJobThumbnailToR2 } from "./thumbnail-storage";
 
 function terminalFailed(task: MeshyTask): string {
   return task.task_error?.message ?? task.status;
@@ -37,7 +38,7 @@ async function completeJobWithGlb(
   if (!meshyGlbUrl) {
     await updateMeshyJob(db, row.id, {
       status: "failed",
-      error: "Meshy が GLB URL を返しませんでした",
+      error: "3D モデルファイルの URL を取得できませんでした",
       active_task_id: null,
     });
     return;
@@ -56,6 +57,12 @@ async function completeJobWithGlb(
     return;
   }
 
+  const thumbnailR2Key = await persistJobThumbnailToR2(
+    env,
+    row.id,
+    task.output?.thumbnail_url
+  );
+
   const nextPayload = {
     ...payload,
     lastMeshyTaskId: task.id,
@@ -67,7 +74,8 @@ async function completeJobWithGlb(
     progress: 100,
     message: "完了",
     glb_url: jobDeliveryPath(row.id),
-    thumbnail_url: task.output?.thumbnail_url ?? null,
+    thumbnail_r2_key: thumbnailR2Key,
+    thumbnail_url: thumbnailR2Key ? null : (task.output?.thumbnail_url ?? null),
     active_task_id: null,
     output_r2_key: outputR2Key,
     payload: nextPayload,

@@ -5,13 +5,21 @@
 import type { Env } from "../types";
 import { getFiles } from "../r2";
 import { isR2PresignConfigured, presignGetObject } from "../r2-presign";
+import {
+  legacyMeshyInputR2Key,
+  runa3dInputPublicUrl,
+  runa3dInputR2Key,
+} from "../runa-3d/names";
 
 /** Meshy が取得するまでの猶予（秒） */
 export const MESHY_INPUT_URL_EXPIRES_SEC = 6 * 3600;
 
+/** @deprecated */
 export function meshyInputR2Key(inputId: string): string {
-  return `meshy/inputs/${inputId}`;
+  return legacyMeshyInputR2Key(inputId);
 }
+
+export { runa3dInputR2Key };
 
 /** リクエスト起点の公開オリジン（フォールバック URL 用） */
 export function requestOrigin(request: Request): string {
@@ -30,7 +38,7 @@ export async function uploadMeshyInputImage(
   bytes: Uint8Array,
   mime: string
 ): Promise<{ r2Key: string; imageUrl: string }> {
-  const r2Key = meshyInputR2Key(inputId);
+  const r2Key = runa3dInputR2Key(inputId);
   const bucket = getFiles(env);
   await bucket.put(r2Key, bytes, {
     httpMetadata: { contentType: mime || "application/octet-stream" },
@@ -48,7 +56,7 @@ export async function uploadMeshyInputImage(
   }
 
   const origin = requestOrigin(request);
-  const imageUrl = `${origin}/api/meshy/input/${encodeURIComponent(inputId)}`;
+  const imageUrl = `${origin}${runa3dInputPublicUrl(inputId)}`;
   return { r2Key, imageUrl };
 }
 
@@ -61,7 +69,10 @@ export async function streamMeshyInputImage(
     return new Response("Not found", { status: 404 });
   }
   const bucket = getFiles(env);
-  const obj = await bucket.get(meshyInputR2Key(inputId));
+  let obj = await bucket.get(runa3dInputR2Key(inputId));
+  if (!obj) {
+    obj = await bucket.get(legacyMeshyInputR2Key(inputId));
+  }
   if (!obj) {
     return new Response("Not found", { status: 404 });
   }

@@ -1,8 +1,13 @@
 /**
- * Meshy ジョブ状態（D1）
+ * RUNA-3D 生成ジョブ状態（D1: runa_3d_jobs）
  */
 
 import type { MeshyMode } from "./client";
+import {
+  RUNA_3D_JOBS_TABLE,
+  runa3dJobModelUrl,
+  runa3dJobThumbnailUrl,
+} from "../runa-3d/names";
 
 export type MeshyJobPhase =
   | "image_to_3d"
@@ -32,6 +37,7 @@ export interface MeshyJobRow {
   payload_json: string;
   glb_url: string | null;
   thumbnail_url: string | null;
+  thumbnail_r2_key: string | null;
   error: string | null;
   title: string | null;
   chat_log_id: string | null;
@@ -58,7 +64,7 @@ export async function insertMeshyJob(
   const ts = Math.floor(Date.now() / 1000);
   await db
     .prepare(
-      `INSERT INTO meshy_jobs (
+      `INSERT INTO ${RUNA_3D_JOBS_TABLE} (
         id, user_id, status, progress, message, phase, active_task_id,
         payload_json, glb_url, thumbnail_url, error, created_at, updated_at
       ) VALUES (?, ?, 'running', 0, ?, 'image_to_3d', ?, ?, NULL, NULL, NULL, ?, ?)`
@@ -82,7 +88,7 @@ export async function getMeshyJob(
 ): Promise<MeshyJobRow | null> {
   return db
     .prepare(
-      `SELECT * FROM meshy_jobs WHERE id = ? AND user_id = ? LIMIT 1`
+      `SELECT * FROM ${RUNA_3D_JOBS_TABLE} WHERE id = ? AND user_id = ? LIMIT 1`
     )
     .bind(jobId, userId)
     .first<MeshyJobRow>();
@@ -97,7 +103,7 @@ export async function listMeshyJobsForUser(
   const cap = Math.min(Math.max(limit, 1), 48);
   const { results } = await db
     .prepare(
-      `SELECT * FROM meshy_jobs WHERE user_id = ?
+      `SELECT * FROM ${RUNA_3D_JOBS_TABLE} WHERE user_id = ?
        ORDER BY (pinned_at IS NULL) ASC, pinned_at DESC, created_at DESC
        LIMIT ?`
     )
@@ -117,6 +123,7 @@ export async function updateMeshyJob(
     active_task_id?: string | null;
     glb_url?: string | null;
     thumbnail_url?: string | null;
+    thumbnail_r2_key?: string | null;
     error?: string | null;
     payload?: MeshyJobPayload;
     title?: string | null;
@@ -143,13 +150,20 @@ export async function updateMeshyJob(
   }
   values.push(jobId);
   await db
-    .prepare(`UPDATE meshy_jobs SET ${fields.join(", ")} WHERE id = ?`)
+    .prepare(`UPDATE ${RUNA_3D_JOBS_TABLE} SET ${fields.join(", ")} WHERE id = ?`)
     .bind(...values)
     .run();
 }
 
 export function jobDeliveryPath(jobId: string): string {
-  return `/api/meshy/jobs/${encodeURIComponent(jobId)}/glb`;
+  return runa3dJobModelUrl(jobId);
+}
+
+function hasClientThumbnail(row: MeshyJobRow): boolean {
+  return Boolean(
+    row.thumbnail_r2_key?.trim() ||
+      row.thumbnail_url?.trim()
+  );
 }
 
 /** サイドメニュー履歴一覧用 */
@@ -169,7 +183,10 @@ export function jobHistoryToJson(row: MeshyJobRow) {
     status: row.status,
     progress: row.progress,
     mode,
-    thumbnailUrl: row.thumbnail_url,
+    thumbnailUrl:
+      row.status === "succeeded" && hasClientThumbnail(row)
+        ? runa3dJobThumbnailUrl(row.id)
+        : null,
     glbUrl: hasOutput ? jobDeliveryPath(row.id) : null,
     error: row.error,
     createdAt: row.created_at,
@@ -187,9 +204,6 @@ export function jobToJson(row: MeshyJobRow) {
       ? jobDeliveryPath(row.id)
       : null;
 
-  const outputR2Key =
-    row.output_r2_key?.trim() || payload.outputR2Key?.trim() || null;
-
   const body: {
     jobId: string;
     status: string;
@@ -201,7 +215,6 @@ export function jobToJson(row: MeshyJobRow) {
     error: string | null;
     title: string | null;
     chatLogId: string | null;
-    outputR2Key: string | null;
     previewGlbUrl?: string;
   } = {
     jobId: row.id,
@@ -209,12 +222,14 @@ export function jobToJson(row: MeshyJobRow) {
     progress: row.progress,
     message: row.message,
     phase: row.phase,
-    glbUrl: delivery ?? row.glb_url,
-    thumbnailUrl: row.thumbnail_url,
+    glbUrl: delivery,
+    thumbnailUrl:
+      row.status === "succeeded" && hasClientThumbnail(row)
+        ? runa3dJobThumbnailUrl(row.id)
+        : null,
     error: row.error,
     title: row.title ?? null,
     chatLogId: row.chat_log_id ?? null,
-    outputR2Key,
   };
   if (delivery) {
     body.previewGlbUrl = delivery;
