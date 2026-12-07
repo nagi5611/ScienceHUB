@@ -87,6 +87,22 @@ export async function getMeshyJob(
     .first<MeshyJobRow>();
 }
 
+/** ユーザーの生成履歴（新しい順） */
+export async function listMeshyJobsForUser(
+  db: D1Database,
+  userId: string,
+  limit = 24
+): Promise<MeshyJobRow[]> {
+  const cap = Math.min(Math.max(limit, 1), 48);
+  const { results } = await db
+    .prepare(
+      `SELECT * FROM meshy_jobs WHERE user_id = ? ORDER BY created_at DESC LIMIT ?`
+    )
+    .bind(userId, cap)
+    .all<MeshyJobRow>();
+  return results ?? [];
+}
+
 export async function updateMeshyJob(
   db: D1Database,
   jobId: string,
@@ -130,6 +146,32 @@ export async function updateMeshyJob(
 
 export function jobDeliveryPath(jobId: string): string {
   return `/api/meshy/jobs/${encodeURIComponent(jobId)}/glb`;
+}
+
+/** サイドメニュー履歴一覧用 */
+export function jobHistoryToJson(row: MeshyJobRow) {
+  let mode: MeshyMode = "ugc";
+  try {
+    mode = parsePayload(row).mode;
+  } catch {
+    /* ignore */
+  }
+  const hasOutput =
+    row.status === "succeeded" &&
+    Boolean(row.output_r2_key?.trim() || row.glb_url);
+  return {
+    jobId: row.id,
+    title: row.title ?? null,
+    status: row.status,
+    progress: row.progress,
+    mode,
+    thumbnailUrl: row.thumbnail_url,
+    glbUrl: hasOutput ? jobDeliveryPath(row.id) : null,
+    error: row.error,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    titleGeneratedAt: row.title_generated_at ?? null,
+  };
 }
 
 export function jobToJson(row: MeshyJobRow) {

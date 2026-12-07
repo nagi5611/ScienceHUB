@@ -47,15 +47,15 @@
     </div>
 
     <div class="rail-search">
-      <input type="search" id="railSearch" placeholder="履歴を検索（タイトル）" aria-label="履歴を検索" autocomplete="off" disabled>
+      <input type="search" id="railSearch" placeholder="履歴を検索（タイトル）" aria-label="履歴を検索" autocomplete="off">
     </div>
 
     <div class="rail-filters" id="railFilters" role="tablist" aria-label="履歴の絞り込み">
-      <button type="button" class="fchip on" data-filter="all" role="tab" aria-selected="true" disabled>すべて <u id="cntAll">0</u></button>
-      <button type="button" class="fchip" data-filter="print" role="tab" aria-selected="false" disabled>プリント</button>
-      <button type="button" class="fchip" data-filter="lowpoly" role="tab" aria-selected="false" disabled>ローポリ</button>
-      <button type="button" class="fchip" data-filter="ugc" role="tab" aria-selected="false" disabled>UGC</button>
-      <button type="button" class="fchip" data-filter="fail" role="tab" aria-selected="false" disabled>失敗</button>
+      <button type="button" class="fchip on" data-filter="all" role="tab" aria-selected="true">すべて <u id="cntAll">0</u></button>
+      <button type="button" class="fchip" data-filter="print" role="tab" aria-selected="false">プリント</button>
+      <button type="button" class="fchip" data-filter="lowpoly" role="tab" aria-selected="false">ローポリ</button>
+      <button type="button" class="fchip" data-filter="ugc" role="tab" aria-selected="false">UGC</button>
+      <button type="button" class="fchip" data-filter="fail" role="tab" aria-selected="false">失敗</button>
     </div>
 
     <div class="rail-list" id="railList" role="list">
@@ -66,7 +66,7 @@
     </div>
 
     <div class="rail-foot">
-      <span>保存済み <b id="railCount">0</b> 件</span>
+      <span>アカウントに保存 <b id="railCount">0</b> 件</span>
       <button type="button" class="linkbtn" id="railClear" style="font-size:10.5px" disabled>履歴を消す</button>
     </div>
   </aside>
@@ -334,6 +334,7 @@
 <script type="module" src="js-viewer.js"></script>
 <script src="js-model-loader.js"></script>
 <script src="js-rail-chrome.js"></script>
+<script src="js-history.js"></script>
 <script src="js-app.js"></script>
 </body>
 </html>
