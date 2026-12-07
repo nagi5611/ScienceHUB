@@ -60,6 +60,18 @@
       title: "モデルを組み立てています",
       sub: "面とテクスチャを整えています",
     },
+    "uv-unwrap": {
+      no: 1,
+      of: 1,
+      title: "UVを展開しています",
+      sub: "テクスチャ用のレイアウトを整えています",
+    },
+    retexture: {
+      no: 1,
+      of: 1,
+      title: "AIテクスチャを適用しています",
+      sub: "質感を再生成しています",
+    },
   };
 
   function make(tag, cls, html) {

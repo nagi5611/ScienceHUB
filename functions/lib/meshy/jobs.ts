@@ -13,6 +13,8 @@ export type MeshyJobPhase =
   | "image_to_3d"
   | "print_analyze"
   | "print_repair"
+  | "uv_unwrap"
+  | "retexture"
   | "done";
 
 export interface MeshyJobPayload {
