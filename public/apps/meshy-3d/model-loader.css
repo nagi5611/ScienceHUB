@@ -18,6 +18,7 @@
   overflow: hidden;
   background: radial-gradient(112% 88% at 50% 14%, #fff 0%, var(--color-surface-muted) 56%, #e9edf3 100%);
   border-radius: inherit;
+  transform: translateY(-15px);
 }
 .ml.is-failed {
   background: var(--color-bg);
