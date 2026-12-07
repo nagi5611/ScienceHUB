@@ -12,9 +12,12 @@ import { MESHY_3D_APP_SLUG } from "../../lib/meshy/constants";
 import {
   buildImageTo3dBody,
   meshyCreate,
-  toDataUri,
   type MeshyMode,
 } from "../../lib/meshy/client";
+import {
+  streamMeshyInputImage,
+  uploadMeshyInputImage,
+} from "../../lib/meshy/input-image";
 import { getMeshyJob, insertMeshyJob } from "../../lib/meshy/jobs";
 import { advanceMeshyJob } from "../../lib/meshy/runner";
 
@@ -104,21 +107,38 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   try {
     const mime = file.type || "image/png";
     const bytes = new Uint8Array(await file.arrayBuffer());
-    let imageDataUri: string;
+    const inputId = createId("meshy_in");
+    let imageUrl: string;
+    let inputR2Key: string;
     try {
-      imageDataUri = toDataUri(mime, bytes);
+      const stored = await uploadMeshyInputImage(
+        context.env,
+        context.request,
+        inputId,
+        bytes,
+        mime
+      );
+      imageUrl = stored.imageUrl;
+      inputR2Key = stored.r2Key;
     } catch (e) {
       return jsonError(
         e instanceof Error
-          ? `画像の変換に失敗しました: ${e.message}`
-          : "画像の変換に失敗しました",
-        413
+          ? `画像のアップロードに失敗しました: ${e.message}`
+          : "画像のアップロードに失敗しました",
+        502
       );
+    }
+
+    if (
+      imageUrl.startsWith("data:") ||
+      (!imageUrl.startsWith("http://") && !imageUrl.startsWith("https://"))
+    ) {
+      return jsonError("Meshy 用の公開画像 URL を生成できませんでした", 502);
     }
 
     const body = buildImageTo3dBody({
       mode,
-      imageDataUri,
+      imageUrl,
       texturePrompt,
       printWithColor,
       smartTopology,
@@ -148,6 +168,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       payload: {
         mode,
         runPrintPipeline: mode === "print" && runPrintPipeline,
+        inputR2Key,
       },
       activeTaskId: meshyTaskId,
     });
@@ -161,10 +182,15 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 };
 
 export const onRequestGet: PagesFunction<Env> = async (context) => {
+  const segments = meshyPathSegments(context.params.path);
+
+  if (segments[0] === "input" && segments[1]) {
+    return streamMeshyInputImage(context.env, decodeURIComponent(segments[1]));
+  }
+
   const access = await requireMeshyAccess(context.request, context.env);
   if (access instanceof Response) return access;
 
-  const segments = meshyPathSegments(context.params.path);
   if (segments[0] !== "jobs" || !segments[1]) {
     return jsonError("Not found", 404);
   }

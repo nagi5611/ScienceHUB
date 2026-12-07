@@ -13,6 +13,8 @@ export type MeshyJobPhase =
 export interface MeshyJobPayload {
   mode: MeshyMode;
   runPrintPipeline: boolean;
+  /** 入力画像の R2 キー（任意・デバッグ用） */
+  inputR2Key?: string;
 }
 
 export interface MeshyJobRow {

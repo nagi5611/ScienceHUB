@@ -68,14 +68,14 @@ export function toDataUri(mime: string, bytes: Uint8Array): string {
 
 export function buildImageTo3dBody(opts: {
   mode: MeshyMode;
-  imageDataUri: string;
+  imageUrl: string;
   texturePrompt?: string;
   printWithColor?: boolean;
   smartTopology?: "meshy-t2" | "meshy-t2.5";
   targetPolycount?: number;
 }): Record<string, unknown> {
   const base: Record<string, unknown> = {
-    image_url: opts.imageDataUri,
+    image_url: opts.imageUrl,
     target_formats: ["glb"],
     should_remesh: false,
   };
