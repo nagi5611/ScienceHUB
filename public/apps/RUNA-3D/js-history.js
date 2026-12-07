@@ -19,6 +19,8 @@
   if (!el.list) return;
 
   const MODE_TAG = { print: 'プリント', lowpoly: 'ローポリ', ugc: 'UGC' };
+  /** サーバー未保存の「新しい生成」用プレースホルダ ID */
+  const DRAFT_JOB_ID = '__draft_new__';
   const FILTER_LABEL = {
     all: 'すべて',
     print: 'プリント',
@@ -31,6 +33,7 @@
   let filter = 'all';
   let query = '';
   let activeId = null;
+  let draftActive = false;
   let pollTimer = null;
   let ctxJobId = null;
   const titleRetry = new Set();
@@ -113,6 +116,18 @@
     return escapeHtml(s).replace(/'/g, '&#39;');
   }
 
+  function draftItemHtml() {
+    const on = activeId === DRAFT_JOB_ID ? ' on' : '';
+    return `<button type="button" class="hitem hitem-draft${on}" role="listitem" data-job-id="${DRAFT_JOB_ID}" ${
+      on ? 'aria-current="true"' : ''
+    }>
+      <span class="hthumb hthumb-draft" aria-hidden="true">＋</span>
+      <span class="h-body"><span class="h-name">新しいモデル</span>
+      <span class="h-meta"><span>画像と設定を選んで生成</span></span></span>
+      <span class="h-state"><span class="h-draft-tag">下書き</span></span>
+    </button>`;
+  }
+
   function itemHtml(job) {
     const on = job.jobId === activeId ? ' on' : '';
     const pin = job.pinnedAt ? '<span class="h-pin" title="固定済み" aria-hidden="true">★</span>' : '';
@@ -173,7 +188,14 @@
     if (el.cntAll) el.cntAll.textContent = String(jobs.length);
     syncFilterUi();
 
-    if (!visible.length) {
+    const parts = [];
+    if (draftActive) {
+      parts.push(
+        `<div class="hgroup hgroup-draft"><div class="hgroup-h"><span>いま</span></div>${draftItemHtml()}</div>`
+      );
+    }
+
+    if (!visible.length && !draftActive) {
       el.list.innerHTML =
         '<div class="rail-empty"><b>表示できる履歴がありません</b>生成するとアカウントに保存され、ここに表示されます。</div>';
       return;
@@ -189,7 +211,6 @@
       groups.get(key).push(job);
     }
 
-    const parts = [];
     parts.push(renderGroup('固定', pinned));
     for (const [label, items] of groups) {
       parts.push(renderGroup(label, items));
@@ -247,8 +268,29 @@
     }
   }
 
+  function beginDraft() {
+    draftActive = true;
+    activeId = DRAFT_JOB_ID;
+    render();
+  }
+
+  function clearDraft() {
+    draftActive = false;
+    if (activeId === DRAFT_JOB_ID) activeId = null;
+    render();
+  }
+
   function setActive(jobId) {
-    activeId = jobId || null;
+    if (jobId === DRAFT_JOB_ID) {
+      beginDraft();
+      return;
+    }
+    if (jobId) {
+      draftActive = false;
+      activeId = jobId;
+    } else if (!draftActive) {
+      activeId = null;
+    }
     render();
   }
 
@@ -368,6 +410,11 @@
     if (!btn) return;
     const jobId = btn.getAttribute('data-job-id');
     if (!jobId) return;
+    if (jobId === DRAFT_JOB_ID) {
+      setActive(DRAFT_JOB_ID);
+      document.dispatchEvent(new CustomEvent('runa3d:new-generation'));
+      return;
+    }
     setActive(jobId);
     document.dispatchEvent(new CustomEvent('runa3d:open-job', { detail: { jobId } }));
   });
@@ -377,7 +424,7 @@
     if (!btn) return;
     e.preventDefault();
     const jobId = btn.getAttribute('data-job-id');
-    if (!jobId) return;
+    if (!jobId || jobId === DRAFT_JOB_ID) return;
     showContextMenu(jobId, e.clientX, e.clientY);
   });
 
@@ -400,7 +447,7 @@
     closeFilterMenu();
   });
 
-  window.Runa3dHistory = { refresh, setActive };
+  window.Runa3dHistory = { refresh, setActive, beginDraft, clearDraft };
 
   void refresh();
 })();

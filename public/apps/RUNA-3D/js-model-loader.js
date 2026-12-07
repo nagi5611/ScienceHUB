@@ -36,6 +36,12 @@
       title: "シルエットを読み取っています",
       sub: "画像の輪郭から立体の下地をつくります",
     },
+    "multi-image-to-3d": {
+      no: 1,
+      of: 3,
+      title: "複数視点から立体を推定しています",
+      sub: "Multi-Image で形状を統合しています",
+    },
     "print-analyze": {
       no: 2,
       of: 3,

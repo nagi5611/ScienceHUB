@@ -107,12 +107,17 @@
           <h3>画像を選ぶ</h3>
           <span class="opt">必須</span>
         </div>
-        <p class="block-sub">被写体が1つ、背景がシンプルな写真ほど形が安定します。</p>
+        <p class="block-sub" id="imageBlockSub">被写体が1つ、背景がシンプルな写真ほど形が安定します。</p>
+
+        <div class="img-input-seg" id="imgInputSeg" role="radiogroup" aria-label="画像の入力方式">
+          <button type="button" class="img-input-seg-btn on" data-img-input="single" aria-pressed="true">1枚</button>
+          <button type="button" class="img-input-seg-btn" data-img-input="multi" aria-pressed="false">複数視点</button>
+        </div>
 
         <label class="drop" id="dropZone" for="fileInput" tabindex="0">
           <span class="plus" aria-hidden="true">+</span>
-          <b>ここに画像をドロップ</b>
-          <small>またはクリックしてファイルを選択・Ctrl+V で貼り付け<br>JPG・PNG・WebP／20MBまで</small>
+          <b id="dropTitle">ここに画像をドロップ</b>
+          <small id="dropHint">またはクリックしてファイルを選択・Ctrl+V で貼り付け<br>JPG・PNG・WebP／20MBまで</small>
           <input class="vh" type="file" id="fileInput" accept="image/jpeg,image/png,image/webp">
         </label>
 
@@ -123,6 +128,16 @@
             <small id="fileInfo">—</small>
           </div>
           <button type="button" class="btn btn-ghost file-x" id="fileClear" aria-label="選択した画像を取り消す">×</button>
+        </div>
+
+        <div class="multi-panel" id="multiPanel" hidden>
+          <p class="multi-hint">同じ物体を<strong>正面→側面</strong>の順で最大4枚（Multi-Image）。1枚目を正面にしてください。</p>
+          <div class="multi-list" id="multiList" role="list"></div>
+          <div class="multi-actions">
+            <button type="button" class="btn btn-secondary multi-add" id="multiAddBtn">画像を追加</button>
+            <button type="button" class="linkbtn" id="multiClearBtn">すべて取り消し</button>
+          </div>
+          <input class="vh" type="file" id="multiFileInput" accept="image/jpeg,image/png,image/webp" multiple>
         </div>
       </div>
 

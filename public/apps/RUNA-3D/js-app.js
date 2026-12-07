@@ -10,14 +10,24 @@
   const JOB_STORAGE_KEY = 'runa3d_active_job';
 
   const S = {
-    file: null, fileUrl: null, mode: 'print', topoChip: 'standard',
+    file: null, fileUrl: null,
+    imgInput: 'single', files: [], fileUrls: [],
+    mode: 'print', topoChip: 'standard',
     jobId: null, busy: false, result: null,
     startedAt: 0, elapsedTimer: null, pollTimer: null,
     simulate: false, stage: 'single', lastPct: 0, loader: null
   };
 
+  const MULTI_VIEW_LABELS = ['正面', '2枚目', '3枚目', '4枚目'];
+  const MAX_MULTI_IMAGES = 4;
+
   const el = {
     form: $('#setupForm'), drop: $('#dropZone'), input: $('#fileInput'),
+    imgInputSeg: $('#imgInputSeg'), imageBlockSub: $('#imageBlockSub'),
+    dropTitle: $('#dropTitle'), dropHint: $('#dropHint'),
+    multiPanel: $('#multiPanel'), multiList: $('#multiList'),
+    multiAddBtn: $('#multiAddBtn'), multiClearBtn: $('#multiClearBtn'),
+    multiFileInput: $('#multiFileInput'),
     fileCard: $('#fileCard'), fileThumb: $('#fileThumb'), fileName: $('#fileName'),
     fileInfo: $('#fileInfo'), fileClear: $('#fileClear'),
     noImage: $('#noImage'), noMode: $('#noMode'), noOpt: $('#noOpt'),
@@ -55,11 +65,57 @@
   const ALLOWED = ['image/jpeg', 'image/png', 'image/webp'];
   const MAX = 20 * 1024 * 1024;
 
-  function setFile(file) {
-    if (!file) return;
-    if (!ALLOWED.includes(file.type)) return toast('JPG・PNG・WebP のみ対応しています', '形式エラー');
-    if (file.size > MAX) return toast(`画像は 20MB までです（選択：${fmtBytes(file.size)}）`, '大きすぎます');
+  function validateImageFile(file) {
+    if (!ALLOWED.includes(file.type)) {
+      toast('JPG・PNG・WebP のみ対応しています', '形式エラー');
+      return false;
+    }
+    if (file.size > MAX) {
+      toast(`画像は 20MB までです（選択：${fmtBytes(file.size)}）`, '大きすぎます');
+      return false;
+    }
+    return true;
+  }
+
+  function revokeSingleFileUrl() {
     if (S.fileUrl) URL.revokeObjectURL(S.fileUrl);
+    S.fileUrl = null;
+  }
+
+  function revokeMultiFileUrls() {
+    for (const url of S.fileUrls) URL.revokeObjectURL(url);
+    S.fileUrls = [];
+  }
+
+  function primaryPreviewUrl() {
+    if (S.imgInput === 'multi') return S.fileUrls[0] || null;
+    return S.fileUrl;
+  }
+
+  function primaryImageFile() {
+    if (S.imgInput === 'multi') return S.files[0] || null;
+    return S.file;
+  }
+
+  function hasReadyImages() {
+    if (S.imgInput === 'multi') return S.files.length >= 2;
+    return Boolean(S.file);
+  }
+
+  function syncSrcThumb() {
+    const url = primaryPreviewUrl();
+    if (url) {
+      el.srcThumbImg.src = url;
+      el.srcThumb.hidden = !S.result;
+    } else {
+      el.srcThumb.hidden = true;
+      el.srcThumbImg.removeAttribute('src');
+    }
+  }
+
+  function setFile(file) {
+    if (!file || !validateImageFile(file)) return;
+    revokeSingleFileUrl();
     S.file = file;
     S.fileUrl = URL.createObjectURL(file);
     el.fileThumb.src = S.fileUrl;
@@ -67,30 +123,152 @@
     el.fileInfo.textContent = `${fmtBytes(file.size)} ・ ${file.type.replace('image/', '').toUpperCase()}`;
     el.drop.hidden = true;
     el.fileCard.hidden = false;
-    el.srcThumbImg.src = S.fileUrl;
-    el.srcThumb.hidden = !S.result;
+    syncSrcThumb();
     el.noImage.classList.add('done');
     sync();
   }
 
   function clearFile() {
-    if (S.fileUrl) URL.revokeObjectURL(S.fileUrl);
-    S.file = S.fileUrl = null;
+    revokeSingleFileUrl();
+    S.file = null;
     el.input.value = '';
     el.fileCard.hidden = true;
-    el.drop.hidden = false;
-    el.srcThumb.hidden = true;
+    el.drop.hidden = S.imgInput !== 'single';
     el.fileThumb.removeAttribute('src');
-    el.noImage.classList.remove('done');
+    if (!hasReadyImages()) el.noImage.classList.remove('done');
+    syncSrcThumb();
     sync();
   }
 
-  el.drop.addEventListener('click', (e) => { if (e.target !== el.input) el.input.click(); });
+  function renderMultiList() {
+    if (!el.multiList) return;
+    el.multiList.innerHTML = S.files.map((file, i) => {
+      const url = S.fileUrls[i];
+      const label = MULTI_VIEW_LABELS[i] || `${i + 1}枚目`;
+      return `<button type="button" class="multi-item" role="listitem" data-multi-idx="${i}">
+        <span class="multi-item-thumb"><img src="${url}" alt=""></span>
+        <span class="multi-item-meta"><b>${label} · ${file.name.replace(/</g, '')}</b>
+        <small>${fmtBytes(file.size)}</small></span>
+        <span class="btn btn-ghost multi-item-x" aria-hidden="true">×</span>
+      </button>`;
+    }).join('');
+    const showDrop = S.files.length < MAX_MULTI_IMAGES;
+    el.drop.hidden = !showDrop || S.imgInput !== 'multi';
+    el.multiAddBtn.disabled = S.busy || S.files.length >= MAX_MULTI_IMAGES;
+    el.multiClearBtn.disabled = S.busy || !S.files.length;
+  }
+
+  function addMultiFiles(fileList) {
+    const incoming = [...fileList].filter((f) => f && f.size);
+    if (!incoming.length) return;
+    for (const file of incoming) {
+      if (S.files.length >= MAX_MULTI_IMAGES) {
+        toast(`画像は最大 ${MAX_MULTI_IMAGES} 枚までです`, '上限');
+        break;
+      }
+      if (!validateImageFile(file)) continue;
+      S.files.push(file);
+      S.fileUrls.push(URL.createObjectURL(file));
+    }
+    if (S.files.length) {
+      el.multiPanel.hidden = false;
+      el.fileCard.hidden = true;
+      el.noImage.classList.add('done');
+    }
+    renderMultiList();
+    syncSrcThumb();
+    sync();
+  }
+
+  function removeMultiFile(index) {
+    const url = S.fileUrls[index];
+    if (url) URL.revokeObjectURL(url);
+    S.files.splice(index, 1);
+    S.fileUrls.splice(index, 1);
+    if (!S.files.length) {
+      el.multiPanel.hidden = false;
+      el.drop.hidden = false;
+      el.noImage.classList.remove('done');
+    }
+    renderMultiList();
+    syncSrcThumb();
+    sync();
+  }
+
+  function clearMultiFiles() {
+    revokeMultiFileUrls();
+    S.files = [];
+    if (el.multiFileInput) el.multiFileInput.value = '';
+    el.drop.hidden = false;
+    el.noImage.classList.remove('done');
+    renderMultiList();
+    syncSrcThumb();
+    sync();
+  }
+
+  function setImgInput(mode) {
+    const next = mode === 'multi' ? 'multi' : 'single';
+    if (S.imgInput === next) return;
+    if (next === 'multi') clearFile();
+    else clearMultiFiles();
+    S.imgInput = next;
+    $$('.img-input-seg-btn', el.imgInputSeg).forEach((btn) => {
+      const on = btn.dataset.imgInput === next;
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    el.drop.hidden = next === 'single' ? Boolean(S.file) : S.files.length >= MAX_MULTI_IMAGES;
+    el.fileCard.hidden = next !== 'single' || !S.file;
+    el.multiPanel.hidden = next !== 'multi';
+    if (el.imageBlockSub) {
+      el.imageBlockSub.textContent = next === 'multi'
+        ? '同じ物体の別アングル写真で形が安定します（Multi-Image）。ローポリの Smart Topology は使えません。'
+        : '被写体が1つ、背景がシンプルな写真ほど形が安定します。';
+    }
+    if (el.dropTitle) {
+      el.dropTitle.textContent = next === 'multi' ? 'ここに画像をまとめてドロップ' : 'ここに画像をドロップ';
+    }
+    if (el.dropHint && next === 'multi') {
+      el.dropHint.innerHTML = '2〜4枚・1枚目を正面に<br>JPG・PNG・WebP／各20MBまで';
+    } else if (el.dropHint) {
+      el.dropHint.innerHTML = 'またはクリックしてファイルを選択・Ctrl+V で貼り付け<br>JPG・PNG・WebP／20MBまで';
+    }
+    el.input.multiple = false;
+    sync();
+  }
+
+  el.drop.addEventListener('click', (e) => {
+    if (e.target === el.input || e.target === el.multiFileInput) return;
+    if (S.imgInput === 'multi') el.multiFileInput?.click();
+    else el.input.click();
+  });
   el.drop.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); el.input.click(); }
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      if (S.imgInput === 'multi') el.multiFileInput?.click();
+      else el.input.click();
+    }
   });
   el.input.addEventListener('change', () => setFile(el.input.files[0]));
   el.fileClear.addEventListener('click', clearFile);
+  el.multiAddBtn?.addEventListener('click', () => el.multiFileInput?.click());
+  el.multiClearBtn?.addEventListener('click', clearMultiFiles);
+  el.multiFileInput?.addEventListener('change', () => {
+    if (el.multiFileInput.files?.length) addMultiFiles(el.multiFileInput.files);
+    el.multiFileInput.value = '';
+  });
+  el.multiList?.addEventListener('click', (e) => {
+    const row = e.target.closest('[data-multi-idx]');
+    if (!row) return;
+    const idx = Number(row.getAttribute('data-multi-idx'));
+    if (!Number.isFinite(idx)) return;
+    removeMultiFile(idx);
+  });
+  el.imgInputSeg?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-img-input]');
+    if (!btn || btn.disabled || S.busy) return;
+    setImgInput(btn.dataset.imgInput);
+  });
 
   /** クリップボード貼り付け（Ctrl+V）で画像を受け付ける */
   function handleImagePaste(e) {
@@ -105,13 +283,16 @@
       e.preventDefault();
       const ext = blob.type === 'image/jpeg' ? 'jpg' : blob.type === 'image/webp' ? 'webp' : 'png';
       const name = blob.name && blob.name !== 'image.png' ? blob.name : `pasted-${Date.now()}.${ext}`;
-      setFile(new File([blob], name, { type: blob.type }));
+      const pasted = new File([blob], name, { type: blob.type });
+      if (S.imgInput === 'multi') addMultiFiles([pasted]);
+      else setFile(pasted);
       return;
     }
     const file = cd.files?.[0];
     if (file && ALLOWED.includes(file.type)) {
       e.preventDefault();
-      setFile(file);
+      if (S.imgInput === 'multi') addMultiFiles([file]);
+      else setFile(file);
     }
   }
 
@@ -130,8 +311,10 @@
       e.preventDefault(); el.drop.classList.remove('over');
     }));
     zone.addEventListener('drop', (e) => {
-      const f = e.dataTransfer?.files?.[0];
-      if (f) setFile(f);
+      const files = e.dataTransfer?.files;
+      if (!files?.length) return;
+      if (S.imgInput === 'multi') addMultiFiles(files);
+      else setFile(files[0]);
     });
   });
 
@@ -188,8 +371,14 @@
     const color = el.colorChk.checked;
     syncTexturePromptVisibility();
     el.noOpt.classList.toggle('done', m !== 'print' || color || el.pipelineChk.checked);
-    el.submit.disabled = S.busy || !S.file;
-    el.submitLabel.textContent = S.busy ? '生成しています…' : '3Dモデルを生成';
+    const multi = S.imgInput === 'multi';
+    $$('#topoSeg button').forEach((b) => {
+      b.disabled = S.busy || (multi && m === 'lowpoly');
+    });
+    el.submit.disabled = S.busy || !hasReadyImages();
+    el.submitLabel.textContent = S.busy
+      ? '生成しています…'
+      : (multi ? '複数視点から3Dを生成' : '3Dモデルを生成');
   }
 
   function setStatus() { /* プレビュー横のステータス表示は非表示 */ }
@@ -221,6 +410,9 @@
     $$('#topoSeg button').forEach((b) => { b.disabled = busy; });
     el.regen.disabled = busy || !S.result;
     el.fileClear.disabled = busy;
+    el.multiAddBtn.disabled = busy || S.files.length >= MAX_MULTI_IMAGES;
+    el.multiClearBtn.disabled = busy || !S.files.length;
+    $$('.img-input-seg-btn', el.imgInputSeg).forEach((b) => { b.disabled = busy; });
     el.submit.dataset.loading = busy ? 'true' : 'false';
     syncPostTools();
     sync();
@@ -315,7 +507,7 @@
     S.result = null;
     S.jobId = null;
     rememberJobId(null);
-    window.Runa3dHistory?.setActive?.(null);
+    window.Runa3dHistory?.beginDraft?.();
     el.empty.hidden = false;
     el.srcThumb.hidden = true;
     el.regen.disabled = true;
@@ -358,8 +550,9 @@
       return;
     }
     S.result = result;
-    setDownload(result.glbUrl, (S.file?.name || 'model').replace(/\.[^.]+$/, '') + '.glb');
-    el.srcThumb.hidden = !S.file;
+    const pf = primaryImageFile();
+    setDownload(result.glbUrl, (pf?.name || 'model').replace(/\.[^.]+$/, '') + '.glb');
+    el.srcThumb.hidden = !primaryPreviewUrl();
     el.empty.hidden = true;
     renderStats(null, null);
 
@@ -390,8 +583,9 @@
     lockUI(false);
     const secs = Math.max(1, Math.round((Date.now() - S.startedAt) / 1000));
     S.result = result;
-    setDownload(result.glbUrl, (S.file?.name || 'model').replace(/\.[^.]+$/, '') + '.glb');
-    el.srcThumb.hidden = !S.file;
+    const pf = primaryImageFile();
+    setDownload(result.glbUrl, (pf?.name || 'model').replace(/\.[^.]+$/, '') + '.glb');
+    el.srcThumb.hidden = !primaryPreviewUrl();
     el.empty.hidden = true;
     loader().finish('モデルができました', 'プレビューで回して確認できます');
     setStatus('ok', '完了');
@@ -564,6 +758,9 @@
     const msg = (job.message || '').toLowerCase();
     if (/repair|修復/.test(msg)) return 'print-repair';
     if (/analy/.test(msg) || job.analyze) return 'print-analyze';
+    if (/multi-image|multi image/.test(msg) || S.imgInput === 'multi') {
+      return 'multi-image-to-3d';
+    }
     if (/uv/.test(msg)) return 'uv-unwrap';
     if (/texture|テクスチャ|質感/.test(msg)) return 'retexture';
     return S.mode === 'print' && el.pipelineChk.checked ? 'image-to-3d' : 'single';
@@ -601,7 +798,11 @@
 
       const stage = stageOf(job);
       let pct = Number(job.progress) || 3;
-      if (stage !== 'image-to-3d' && stage !== 'single') pct = Math.max(80, S.lastPct);
+      if (
+        !['image-to-3d', 'single', 'multi-image-to-3d', 'uv-unwrap', 'retexture'].includes(stage)
+      ) {
+        pct = Math.max(80, S.lastPct);
+      }
       S.lastPct = pct;
       loader().setStage(stage, pct);
       if (job.message) loader().setMessage(job.message);
@@ -668,7 +869,9 @@
       }
       const stage = stageOf(data);
       let pct = Number(data.progress) || 3;
-      if (!['image-to-3d', 'single', 'uv-unwrap', 'retexture'].includes(stage)) {
+      if (
+        !['image-to-3d', 'single', 'multi-image-to-3d', 'uv-unwrap', 'retexture'].includes(stage)
+      ) {
         pct = Math.max(80, S.lastPct);
       }
       S.lastPct = pct;
@@ -762,10 +965,18 @@
   el.form.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (S.busy) return;
-    if (!S.file) { el.drop.focus(); return toast('画像を1枚選んでください'); }
+    if (!hasReadyImages()) {
+      el.drop.focus();
+      return toast(
+        S.imgInput === 'multi' ? '複数視点は2枚以上選んでください' : '画像を1枚選んでください'
+      );
+    }
 
     clearPreviewWorkspace();
-    S.stage = S.mode === 'print' && el.pipelineChk.checked ? 'image-to-3d' : 'single';
+    const multiGen = S.imgInput === 'multi';
+    S.stage = multiGen
+      ? 'multi-image-to-3d'
+      : (S.mode === 'print' && el.pipelineChk.checked ? 'image-to-3d' : 'single');
     S.lastPct = 0;
     S.simulate = false;
     S.jobId = null;
@@ -782,7 +993,11 @@
     loader().setMessage('画像を送信しています…');
 
     const fd = new FormData();
-    fd.append('image', S.file, S.file.name);
+    if (multiGen) {
+      for (const f of S.files) fd.append('images', f, f.name);
+    } else {
+      fd.append('image', S.file, S.file.name);
+    }
     fd.append('mode', S.mode);
     if (S.mode === 'print') {
       fd.append('printWithColor', String(el.colorChk.checked));
@@ -813,6 +1028,8 @@
       if (!data.jobId) throw new Error('jobId が返りませんでした');
       S.jobId = data.jobId;
       rememberJobId(S.jobId);
+      window.Runa3dHistory?.clearDraft?.();
+      window.Runa3dHistory?.setActive?.(S.jobId);
       window.Runa3dHistory?.refresh?.();
       loader().setMessage('サーバーで生成を開始しました…');
       S.pollTimer = setTimeout(poll, 1200);
@@ -825,7 +1042,7 @@
   el.regen.addEventListener('click', () => {
     if (S.busy) return;
     el.form.scrollIntoView({ block: 'start', behavior: 'smooth' });
-    if (S.file) el.submit.focus();
+    if (hasReadyImages()) el.submit.focus();
   });
 
   el.printFixTool?.addEventListener('click', () => { void startPrintFix(); });
