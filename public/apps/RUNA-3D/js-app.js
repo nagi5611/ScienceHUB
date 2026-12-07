@@ -248,6 +248,17 @@
     }, 440);
   }
 
+  /** 画面上の生成追従だけやめる（サーバー上のジョブは継続） */
+  function detachGenerationUi() {
+    stopPolling();
+    stopTimer();
+    S.busy = false;
+    S.simulate = false;
+    lockUI(false);
+    hideLoader(true);
+    S.loader?.reset();
+  }
+
   const elapsedClock = () => {
     const t = Date.now() - S.startedAt;
     return clock(t);
@@ -328,6 +339,39 @@
       `<div class="stat"><span>頂点</span><b>${vt}</b></div>` +
       `<div class="stat"><span>マテリアル</span><b>${mats}</b></div>` +
       `<div class="stat"><span>処理時間</span><b>${secs != null ? secs : '—'}<u>${secs != null ? '秒' : ''}</u></b></div>`;
+  }
+
+  /** 履歴から完了モデルを表示（生成ローダーは出さない） */
+  async function presentHistoryResult(result) {
+    const viewUrl = previewGlbUrl(result);
+    if (!viewUrl) {
+      toast('プレビュー用のモデル URL がありません');
+      return;
+    }
+    S.result = result;
+    setDownload(result.glbUrl, (S.file?.name || 'model').replace(/\.[^.]+$/, '') + '.glb');
+    el.srcThumb.hidden = !S.file;
+    el.empty.hidden = true;
+    renderStats(null, null);
+
+    const ok = await waitForViewer();
+    if (!ok) {
+      toast('3Dプレビューを初期化できませんでした。GLBをダウンロードして確認してください。');
+      return;
+    }
+    try {
+      const info = await window.ModelViewer.load(viewUrl);
+      lockViewer(true);
+      el.regen.disabled = false;
+      renderStats(info, null);
+      syncPostTools();
+      window.Runa3dHistory?.setActive?.(S.jobId);
+      window.Runa3dHistory?.refresh?.();
+      void nudgeTitleGeneration(S.jobId);
+    } catch {
+      toast('モデルの読み込みに失敗しました。GLBを保存して確認してください。');
+      syncPostTools();
+    }
   }
 
   async function present(result) {
@@ -413,9 +457,11 @@
     }
   }
 
-  /** 履歴から過去ジョブを開く */
+  /** 履歴から過去ジョブを開く（生成中でも UI を切り替え） */
   async function openJobFromHistory(jobId) {
-    if (!jobId || S.busy) return;
+    if (!jobId) return;
+    const openingId = jobId;
+    detachGenerationUi();
     S.jobId = jobId;
     rememberJobId(jobId);
     try {
@@ -428,11 +474,14 @@
         return;
       }
       const job = await res.json();
+      if (S.jobId !== openingId) return;
+
       if (job.status === 'running') {
         S.busy = true;
         S.startedAt = Date.now();
         lockUI(true);
         showLoader();
+        loader().reset();
         setStatus('running', '生成中');
         loader().setMessage(job.message || 'サーバーで処理を続けています…');
         loader().setStage(stageOf(job), Number(job.progress) || 2);
@@ -441,7 +490,7 @@
         return;
       }
       if (job.status === 'succeeded' && job.glbUrl) {
-        await present({
+        await presentHistoryResult({
           glbUrl: job.glbUrl,
           previewGlbUrl: job.previewGlbUrl,
           thumbnailUrl: job.thumbnailUrl,
@@ -509,15 +558,18 @@
 
   async function poll() {
     if (S.simulate) return simulateTick();
+    const pollJobId = S.jobId;
+    if (!pollJobId) return;
     try {
-      const res = await fetch(`/api/runa-3d/jobs/${encodeURIComponent(S.jobId)}`, {
+      const res = await fetch(`/api/runa-3d/jobs/${encodeURIComponent(pollJobId)}`, {
         credentials: 'include',
         headers: { Accept: 'application/json' },
       });
       if (!res.ok) throw new Error(`status ${res.status}`);
       const job = await res.json();
 
-      if (job.jobId) S.jobId = job.jobId;
+      if (S.jobId !== pollJobId) return;
+      if (job.jobId && job.jobId !== S.jobId) return;
 
       if (job.status === 'succeeded') {
         stopPolling();
