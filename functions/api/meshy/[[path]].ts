@@ -1,0 +1,173 @@
+/**
+ * Meshy Image-to-3D API
+ * POST /api/meshy/generate  GET /api/meshy/jobs/:id
+ */
+
+import type { Env } from "../../lib/types";
+import { createId, jsonError } from "../../lib/types";
+import { getDb } from "../../lib/db";
+import { requireUser } from "../../lib/auth";
+import { canUserAccessApp } from "../../lib/apps";
+import { MESHY_3D_APP_SLUG } from "../../lib/meshy/constants";
+import {
+  buildImageTo3dBody,
+  meshyCreate,
+  toDataUri,
+  type MeshyMode,
+} from "../../lib/meshy/client";
+import {
+  getMeshyJob,
+  insertMeshyJob,
+  jobToJson,
+} from "../../lib/meshy/jobs";
+import { advanceMeshyJob } from "../../lib/meshy/runner";
+
+function meshyApiKey(env: Env): string {
+  const key = env.MESHY_API_KEY?.trim();
+  if (!key) {
+    throw new Error(
+      "MESHY_API_KEY が未設定です（Pages シークレットを設定してください）"
+    );
+  }
+  return key;
+}
+
+async function requireMeshyAccess(
+  request: Request,
+  env: Env
+): Promise<Response | { userId: string }> {
+  const auth = await requireUser(request, env);
+  if (auth instanceof Response) return auth;
+  const db = getDb(env);
+  const allowed = await canUserAccessApp(db, auth.id, MESHY_3D_APP_SLUG);
+  if (!allowed) {
+    return jsonError("このアプリへのアクセス権限がありません", 403);
+  }
+  return { userId: auth.id };
+}
+
+export const onRequestPost: PagesFunction<Env> = async (context) => {
+  const access = await requireMeshyAccess(context.request, context.env);
+  if (access instanceof Response) return access;
+
+  const segments = (context.params.path as string | undefined)?.split("/") ?? [];
+  if (segments.join("/") !== "generate") {
+    return jsonError("Not found", 404);
+  }
+
+  let apiKey: string;
+  try {
+    apiKey = meshyApiKey(context.env);
+  } catch (e) {
+    return jsonError(e instanceof Error ? e.message : "設定エラー", 503);
+  }
+
+  let formData: FormData;
+  try {
+    formData = await context.request.formData();
+  } catch {
+    return jsonError("multipart/form-data で送信してください", 400);
+  }
+
+  const file = formData.get("image");
+  if (!(file instanceof File) || !file.size) {
+    return jsonError("image ファイルが必要です", 400);
+  }
+  if (file.size > 20 * 1024 * 1024) {
+    return jsonError("画像は 20MB 以下にしてください", 400);
+  }
+
+  const mode = (formData.get("mode")?.toString() ?? "ugc") as MeshyMode;
+  if (!["print", "lowpoly", "ugc"].includes(mode)) {
+    return jsonError("mode が不正です", 400);
+  }
+
+  const texturePrompt = formData.get("texturePrompt")?.toString().trim() ?? "";
+  const printWithColor =
+    formData.get("printWithColor") === "true" ||
+    formData.get("printWithColor") === "1";
+  const runPrintPipeline =
+    formData.get("runPrintPipeline") === "true" ||
+    formData.get("runPrintPipeline") === "1";
+  const smartTopology =
+    formData.get("smartTopology")?.toString() === "meshy-t2"
+      ? "meshy-t2"
+      : "meshy-t2.5";
+  const targetPolycount =
+    Number(formData.get("targetPolycount")?.toString()) || 4000;
+
+  if (mode === "print" && texturePrompt && !printWithColor) {
+    return jsonError("テクスチャプロンプトはカラー印刷時のみ使えます", 400);
+  }
+
+  const mime = file.type || "image/png";
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const imageDataUri = toDataUri(mime, bytes);
+
+  const body = buildImageTo3dBody({
+    mode,
+    imageDataUri,
+    texturePrompt,
+    printWithColor,
+    smartTopology,
+    targetPolycount,
+  });
+
+  let created;
+  try {
+    created = await meshyCreate(apiKey, "/openapi/v2/image-to-3d", body);
+  } catch (e) {
+    return jsonError(
+      e instanceof Error ? e.message : "Meshy リクエストに失敗しました",
+      502
+    );
+  }
+
+  const jobId = createId();
+  const db = getDb(context.env);
+  await insertMeshyJob(db, {
+    id: jobId,
+    userId: access.userId,
+    payload: {
+      mode,
+      runPrintPipeline: mode === "print" && runPrintPipeline,
+    },
+    activeTaskId: created.task.id,
+  });
+
+  return Response.json({ jobId });
+};
+
+export const onRequestGet: PagesFunction<Env> = async (context) => {
+  const access = await requireMeshyAccess(context.request, context.env);
+  if (access instanceof Response) return access;
+
+  const segments = (context.params.path as string | undefined)?.split("/") ?? [];
+  if (segments[0] !== "jobs" || !segments[1]) {
+    return jsonError("Not found", 404);
+  }
+  const jobId = segments[1];
+
+  let apiKey: string;
+  try {
+    apiKey = meshyApiKey(context.env);
+  } catch (e) {
+    return jsonError(e instanceof Error ? e.message : "設定エラー", 503);
+  }
+
+  const db = getDb(context.env);
+  const row = await getMeshyJob(db, jobId, access.userId);
+  if (!row) {
+    return jsonError("ジョブが見つかりません", 404);
+  }
+
+  try {
+    const body = await advanceMeshyJob(db, apiKey, row);
+    return Response.json(body);
+  } catch (e) {
+    return jsonError(
+      e instanceof Error ? e.message : "ジョブの更新に失敗しました",
+      502
+    );
+  }
+};

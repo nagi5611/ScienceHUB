@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/favicon-32.png" sizes="32x32" type="image/png">
+  <meta name="theme-color" content="#8B5CF6">
+  <title>Image to 3D（Meshy） — ScienceHUB</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/mobile-shell.css">
+  <link rel="stylesheet" href="/css/dashboard.css">
+  <link rel="stylesheet" href="/apps/meshy-3d/styles.css">
+</head>
+<body class="meshy-app">
+  <header class="meshy-header">
+    <a href="/" class="meshy-back">← ダッシュボード</a>
+    <h1 class="meshy-title">Image to 3D</h1>
+    <span class="meshy-badge">Meshy</span>
+  </header>
+
+  <main class="meshy-main">
+    <section class="meshy-card">
+      <h2 class="meshy-section-title">生成モード</h2>
+      <div class="meshy-modes" role="radiogroup" aria-label="生成モード">
+        <label class="meshy-mode">
+          <input type="radio" name="mode" value="print" />
+          <span class="meshy-mode-label">3D Print</span>
+          <span class="meshy-mode-desc">meshy-7.1・印刷向け</span>
+        </label>
+        <label class="meshy-mode">
+          <input type="radio" name="mode" value="lowpoly" checked />
+          <span class="meshy-mode-label">Low-poly</span>
+          <span class="meshy-mode-desc">t2/t2.5 + n1</span>
+        </label>
+        <label class="meshy-mode">
+          <input type="radio" name="mode" value="ugc" />
+          <span class="meshy-mode-label">UGC / 小物</span>
+          <span class="meshy-mode-desc">t2 + n1</span>
+        </label>
+      </div>
+    </section>
+
+    <section class="meshy-card" id="mode-options">
+      <h2 class="meshy-section-title">オプション</h2>
+      <div class="meshy-field meshy-print-only" hidden>
+        <label class="meshy-check">
+          <input type="checkbox" id="printWithColor" />
+          カラー（meshy-7）
+        </label>
+        <label class="meshy-check">
+          <input type="checkbox" id="runPrintPipeline" checked />
+          印刷解析・修復（analyze → repair）
+        </label>
+      </div>
+      <div class="meshy-field meshy-lowpoly-only">
+        <label>
+          Smart Topology
+          <select id="smartTopology">
+            <option value="meshy-t2.5">meshy-t2.5</option>
+            <option value="meshy-t2">meshy-t2</option>
+          </select>
+        </label>
+        <label>
+          目標ポリ数
+          <input type="number" id="targetPolycount" min="100" max="30000" value="4000" />
+        </label>
+      </div>
+      <div class="meshy-field meshy-texture-prompt">
+        <label>
+          テクスチャプロンプト（任意・3D Print カラー時）
+          <textarea id="texturePrompt" rows="2" placeholder="例: matte plastic, worn edges"></textarea>
+        </label>
+      </div>
+    </section>
+
+    <section class="meshy-card">
+      <h2 class="meshy-section-title">画像</h2>
+      <label class="meshy-upload">
+        <input type="file" id="imageInput" accept="image/jpeg,image/png,image/webp" hidden />
+        <span id="uploadLabel">クリックまたはドロップで画像を選択</span>
+        <img id="preview" alt="" hidden />
+      </label>
+    </section>
+
+    <button type="button" class="meshy-submit" id="generateBtn" disabled>3D を生成</button>
+
+    <section class="meshy-card" id="progressCard" hidden>
+      <h2 class="meshy-section-title">進捗</h2>
+      <p id="progressMessage">—</p>
+      <progress id="progressBar" max="100" value="0"></progress>
+    </section>
+
+    <section class="meshy-card" id="resultCard" hidden>
+      <h2 class="meshy-section-title">結果</h2>
+      <img id="thumb" alt="プレビュー" class="meshy-thumb" hidden />
+      <a id="downloadLink" class="meshy-download" href="#" download="model.glb" hidden>GLB をダウンロード</a>
+      <p id="errorText" class="meshy-error" hidden></p>
+    </section>
+  </main>
+
+  <script src="/apps/meshy-3d/app.js" type="module"></script>
+</body>
+</html>

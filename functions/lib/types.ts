@@ -139,6 +139,8 @@ export interface Env {
   BRAVESEARCH_APIKEY?: string;
   /** Exa API キー（Runa exa_search） */
   EXA_API_KEY?: string;
+  /** Meshy API（Image-to-3D） */
+  MESHY_API_KEY?: string;
 }
 
 export interface RoleRow {
