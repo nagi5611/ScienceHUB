@@ -332,7 +332,6 @@
       this.collapsing = false;
       this.stageKey = "";
       this.pct = 0;
-      this.revealedMax = -1;
       this.host.classList.remove("is-failed");
       this.stage.classList.remove("is-collapsed");
       this.barFill.parentElement.classList.remove("ok");
