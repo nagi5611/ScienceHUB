@@ -8,13 +8,16 @@ import {
   meshyGetTask,
   type MeshyTask,
 } from "./client";
+import type { Env } from "../types";
 import {
   getMeshyJob,
+  jobDeliveryPath,
   jobToJson,
   parsePayload,
   updateMeshyJob,
   type MeshyJobRow,
 } from "./jobs";
+import { persistJobGlbToR2 } from "./output-storage";
 
 function terminalFailed(task: MeshyTask): string {
   return task.task_error?.message ?? task.status;
@@ -23,7 +26,56 @@ function terminalFailed(task: MeshyTask): string {
 /**
  * @returns Response JSON body fields for client
  */
+async function completeJobWithGlb(
+  env: Env,
+  db: D1Database,
+  row: MeshyJobRow,
+  payload: ReturnType<typeof parsePayload>,
+  task: { id: string; output?: { thumbnail_url?: string } },
+  meshyGlbUrl: string | null
+): Promise<void> {
+  if (!meshyGlbUrl) {
+    await updateMeshyJob(db, row.id, {
+      status: "failed",
+      error: "Meshy が GLB URL を返しませんでした",
+      active_task_id: null,
+    });
+    return;
+  }
+
+  let outputR2Key: string;
+  try {
+    outputR2Key = await persistJobGlbToR2(env, row.id, meshyGlbUrl);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : "R2 への保存に失敗しました";
+    await updateMeshyJob(db, row.id, {
+      status: "failed",
+      error: msg,
+      active_task_id: null,
+    });
+    return;
+  }
+
+  const nextPayload = {
+    ...payload,
+    lastMeshyTaskId: task.id,
+    outputR2Key,
+  };
+  await updateMeshyJob(db, row.id, {
+    status: "succeeded",
+    phase: "done",
+    progress: 100,
+    message: "完了",
+    glb_url: jobDeliveryPath(row.id),
+    thumbnail_url: task.output?.thumbnail_url ?? null,
+    active_task_id: null,
+    output_r2_key: outputR2Key,
+    payload: nextPayload,
+  });
+}
+
 export async function advanceMeshyJob(
+  env: Env,
   db: D1Database,
   apiKey: string,
   row: MeshyJobRow,
@@ -87,16 +139,7 @@ export async function advanceMeshyJob(
         message: "印刷適性を解析中…",
       });
     } else {
-      const glb = glbUrlFromTask(task);
-      await updateMeshyJob(db, row.id, {
-        status: "succeeded",
-        phase: "done",
-        progress: 100,
-        message: "完了",
-        glb_url: glb,
-        thumbnail_url: task.output?.thumbnail_url ?? null,
-        active_task_id: null,
-      });
+      await completeJobWithGlb(env, db, row, payload, task, glbUrlFromTask(task));
     }
   } else if (row.phase === "print_analyze") {
     const { task: repairCreated } = await meshyCreate(
@@ -111,21 +154,12 @@ export async function advanceMeshyJob(
       message: "印刷向けに修復中…",
     });
   } else if (row.phase === "print_repair") {
-    const glb = glbUrlFromTask(task);
-    await updateMeshyJob(db, row.id, {
-      status: "succeeded",
-      phase: "done",
-      progress: 100,
-      message: "完了",
-      glb_url: glb,
-      thumbnail_url: task.output?.thumbnail_url ?? null,
-      active_task_id: null,
-    });
+    await completeJobWithGlb(env, db, row, payload, task, glbUrlFromTask(task));
   }
 
   const updated = await getMeshyJob(db, row.id, row.user_id);
   if (updated && updated.status === "running" && depth < 4) {
-    return advanceMeshyJob(db, apiKey, updated, depth + 1);
+    return advanceMeshyJob(env, db, apiKey, updated, depth + 1);
   }
   return jobToJson(updated!);
 }

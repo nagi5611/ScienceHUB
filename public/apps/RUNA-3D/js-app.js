@@ -1,12 +1,13 @@
-/* ScienceHUB 3Dスタジオ — UI
-   POST /api/meshy/generate (FormData) -> {jobId}
-   GET  /api/meshy/jobs/:jobId -> {status, progress, message, glbUrl?, previewGlbUrl?, thumbnailUrl?, error?} */
+/* ScienceHUB 3Dスタジオ — UI（生成は /api/meshy 経由、GLB は R2 経由で配信）
+   POST /api/meshy/generate -> { jobId }（Workers が Meshy + R2 をバックグラウンド処理）
+   GET  /api/meshy/jobs/:jobId -> D1 上の状態（実行はサーバー側） */
 (() => {
   'use strict';
 
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
   const DEMO_GLB = 'assets/demo-model.glb';
+  const JOB_STORAGE_KEY = 'runa3d_active_job';
 
   const S = {
     file: null, fileUrl: null, mode: 'print', topoChip: 'standard',
@@ -23,16 +24,15 @@
     optModeName: $('#optModeName'), colorChk: $('#printWithColor'),
     tp: $('#texturePrompt'), tpCount: $('#tpCount'), tpState: $('#tpState'),
     pipelineChk: $('#runPrintPipeline'), polyLow: $('#polyLow'), polyUgc: $('#polyUgc'),
-    topoSeg: $('#topoSeg'), specGeo: $('#specGeo'), specTex: $('#specTex'), specPost: $('#specPost'),
-    submit: $('#submitBtn'), submitLabel: $('#submitLabel'), demoBtn: $('#demoBtn'),
-    emptySample: $('#emptySample'), empty: $('#emptyState'),
+    topoSeg: $('#topoSeg'), texturePromptBlock: $('#texturePromptBlock'),
+    submit: $('#submitBtn'), submitLabel: $('#submitLabel'),
+    empty: $('#emptyState'),
     genLayer: $('#genLayer'), loaderHost: $('#loaderHost'),
     srcThumb: $('#srcThumb'), srcThumbImg: $('#srcThumbImg'),
-    statusPill: $('#statusPill'), statusText: $('#statusText'),
     resetView: $('#resetView'), download: $('#downloadBtn'),
-    shadeSeg: $('#shadeSeg'), toneSeg: $('#toneSeg'),
-    gridBtn: $('#gridBtn'), spinBtn: $('#spinBtn'),
-    stats: $('#stats'), regen: $('#regenBtn'), toast: $('#toast')
+    shadeSeg: $('#shadeSeg'),
+    stats: $('#stats'), regen: $('#regenBtn'), toast: $('#toast'),
+    postToolsPanel: $('#postToolsPanel'), printFixTool: $('[data-post-tool="print-fix"]')
   };
 
   /* ── toast ── */
@@ -89,6 +89,36 @@
   el.input.addEventListener('change', () => setFile(el.input.files[0]));
   el.fileClear.addEventListener('click', clearFile);
 
+  /** クリップボード貼り付け（Ctrl+V）で画像を受け付ける */
+  function handleImagePaste(e) {
+    if (S.busy) return;
+    const cd = e.clipboardData;
+    if (!cd) return;
+    const items = cd.items ? [...cd.items] : [];
+    for (const item of items) {
+      if (!item.type.startsWith('image/')) continue;
+      const blob = item.getAsFile();
+      if (!blob) continue;
+      e.preventDefault();
+      const ext = blob.type === 'image/jpeg' ? 'jpg' : blob.type === 'image/webp' ? 'webp' : 'png';
+      const name = blob.name && blob.name !== 'image.png' ? blob.name : `pasted-${Date.now()}.${ext}`;
+      setFile(new File([blob], name, { type: blob.type }));
+      return;
+    }
+    const file = cd.files?.[0];
+    if (file && ALLOWED.includes(file.type)) {
+      e.preventDefault();
+      setFile(file);
+    }
+  }
+
+  document.addEventListener('paste', (e) => {
+    if (S.busy) return;
+    const ae = document.activeElement;
+    if (ae === el.tp) return;
+    handleImagePaste(e);
+  });
+
   [el.drop, el.fileCard].forEach((zone) => {
     ['dragenter', 'dragover'].forEach((t) => zone.addEventListener(t, (e) => {
       e.preventDefault(); el.drop.classList.add('over');
@@ -123,12 +153,16 @@
 
   $$('.mode').forEach((m) => m.querySelector('input').addEventListener('change', () => setMode(m.dataset.mode)));
 
-  el.colorChk.addEventListener('change', () => {
-    const on = el.colorChk.checked;
-    el.tp.disabled = !on || S.busy;
-    el.tpState.textContent = on ? 'カラー用のテクスチャを生成します' : 'カラーをオンにすると入力できます';
-    if (!on) el.tp.value = '';
+  function syncTexturePromptVisibility() {
+    const show = S.mode === 'print' && el.colorChk.checked;
+    if (el.texturePromptBlock) el.texturePromptBlock.hidden = !show;
+    el.tp.disabled = !show || S.busy;
+    if (!show) el.tp.value = '';
     updateCount();
+  }
+
+  el.colorChk.addEventListener('change', () => {
+    syncTexturePromptVisibility();
     setMode('print');
   });
 
@@ -147,36 +181,27 @@
 
   /* ── summary ── */
   function sync() {
-    const m = S.mode, color = el.colorChk.checked;
-    el.specGeo.textContent = m === 'print' ? 'M1'
-      : m === 'lowpoly' ? (S.topoChip === 'precise' ? 'ML2' : 'ML')
-      : 'MP';
-
-    let tex = '画像から抽出';
-    if (m === 'print') tex = color ? 'カラー生成' : 'なし（無テクスチャ）';
-    el.specTex.textContent = tex;
-    if (m !== 'print') {
-      const poly = m === 'lowpoly' ? el.polyLow.value : el.polyUgc.value;
-      const t = document.createElement('span');
-      t.className = 'tag';
-      t.textContent = `${Number(poly) ? Number(poly).toLocaleString('en-US') : 4000} 面`;
-      el.specTex.append(t);
-    } else if (color) {
-      const t = document.createElement('span');
-      t.className = 'tag acc';
-      t.textContent = el.tp.value.trim() ? '指示あり' : '指示なし';
-      el.specTex.append(t);
-    }
-    el.specPost.textContent = (m === 'print' && el.pipelineChk.checked) ? '解析 → 修復' : 'なし';
+    const m = S.mode;
+    const color = el.colorChk.checked;
+    syncTexturePromptVisibility();
     el.noOpt.classList.toggle('done', m !== 'print' || color || el.pipelineChk.checked);
     el.submit.disabled = S.busy || !S.file;
     el.submitLabel.textContent = S.busy ? '生成しています…' : '3Dモデルを生成';
   }
 
-  /* ── status ── */
-  function setStatus(kind, text) {
-    el.statusPill.className = 'status' + (kind ? ' ' + kind : '');
-    el.statusText.textContent = text;
+  function setStatus() { /* プレビュー横のステータス表示は非表示 */ }
+
+  function canRunPrintFix() {
+    return Boolean(S.jobId) && Boolean(S.result) && !S.result.demo && !S.simulate;
+  }
+
+  function syncPostTools() {
+    const show = Boolean(S.result);
+    if (el.postToolsPanel) el.postToolsPanel.hidden = !show;
+    if (!el.printFixTool) return;
+    const ok = canRunPrintFix() && !S.busy;
+    el.printFixTool.disabled = !ok;
+    el.printFixTool.setAttribute('aria-disabled', ok ? 'false' : 'true');
   }
 
   function lockUI(busy) {
@@ -185,16 +210,15 @@
     el.tp.disabled = busy || !el.colorChk.checked;
     $$('.mode input').forEach((i) => { i.disabled = busy; });
     $$('#topoSeg button').forEach((b) => { b.disabled = busy; });
-    el.demoBtn.disabled = busy;
     el.regen.disabled = busy || !S.result;
     el.fileClear.disabled = busy;
     el.submit.dataset.loading = busy ? 'true' : 'false';
+    syncPostTools();
     sync();
   }
 
   function lockViewer(on) {
-    [el.resetView, el.gridBtn, el.spinBtn, ...$$('#shadeSeg button'), ...$$('#toneSeg button')]
-      .forEach((b) => { b.disabled = !on; });
+    [el.resetView, ...$$('#shadeSeg button')].forEach((b) => { b.disabled = !on; });
   }
 
   function setDownload(url, name) {
@@ -270,24 +294,6 @@
     $$('#shadeSeg button').forEach((x) => x.classList.toggle('on', x === b));
     window.ModelViewer?.setShade(b.dataset.shade);
   });
-  el.toneSeg.addEventListener('click', (e) => {
-    const b = e.target.closest('button[data-tone]');
-    if (!b || b.disabled) return;
-    $$('#toneSeg button').forEach((x) => x.classList.toggle('on', x === b));
-    window.ModelViewer?.setTone(b.dataset.tone);
-  });
-  el.gridBtn.addEventListener('click', () => {
-    const on = el.gridBtn.getAttribute('aria-pressed') !== 'true';
-    el.gridBtn.setAttribute('aria-pressed', String(on));
-    el.gridBtn.classList.toggle('is-off', !on);
-    window.ModelViewer?.setGrid(on);
-  });
-  el.spinBtn.addEventListener('click', () => {
-    const on = el.spinBtn.getAttribute('aria-pressed') !== 'true';
-    el.spinBtn.setAttribute('aria-pressed', String(on));
-    el.spinBtn.classList.toggle('is-on', on);
-    window.ModelViewer?.setSpin(on);
-  });
   el.resetView.addEventListener('click', () => window.ModelViewer?.reset());
   el.download.addEventListener('click', (e) => {
     if (!S.result?.glbUrl) { e.preventDefault(); toast('先にモデルを生成してください'); }
@@ -337,9 +343,57 @@
       renderStats(info, secs);
       toast('プレビューを表示しました', '完了');
       setTimeout(() => hideLoader(), 1500);
+      syncPostTools();
     } catch (err) {
       toast('モデルの読み込みに失敗しました。GLBを保存して確認してください。');
       setTimeout(() => hideLoader(), 1500);
+      syncPostTools();
+    }
+  }
+
+  function rememberJobId(id) {
+    if (id) sessionStorage.setItem(JOB_STORAGE_KEY, id);
+    else sessionStorage.removeItem(JOB_STORAGE_KEY);
+  }
+
+  /** タブ再開時に進行中／完了ジョブを復帰する */
+  async function resumeActiveJob() {
+    const id = sessionStorage.getItem(JOB_STORAGE_KEY);
+    if (!id || S.busy) return;
+    S.jobId = id;
+    try {
+      const res = await fetch(`/api/meshy/jobs/${encodeURIComponent(id)}`, {
+        credentials: 'include',
+        headers: { Accept: 'application/json' },
+      });
+      if (!res.ok) {
+        rememberJobId(null);
+        return;
+      }
+      const job = await res.json();
+      if (job.status === 'running') {
+        S.busy = true;
+        S.startedAt = Date.now();
+        lockUI(true);
+        showLoader();
+        setStatus('running', '生成中');
+        loader().setMessage(job.message || 'サーバーで処理を続けています…');
+        const stage = stageOf(job);
+        loader().setStage(stage, Number(job.progress) || 2);
+        S.pollTimer = setTimeout(poll, 800);
+        toast('進行中の生成を再開しました');
+      } else if (job.status === 'succeeded' && job.glbUrl) {
+        await present({
+          glbUrl: job.glbUrl,
+          previewGlbUrl: job.previewGlbUrl,
+          thumbnailUrl: job.thumbnailUrl,
+        });
+        toast('完了したモデルを表示しました');
+      } else if (job.status === 'failed') {
+        rememberJobId(null);
+      }
+    } catch {
+      /* 無視 */
     }
   }
 
@@ -363,8 +417,11 @@
       if (!res.ok) throw new Error(`status ${res.status}`);
       const job = await res.json();
 
+      if (job.jobId) S.jobId = job.jobId;
+
       if (job.status === 'succeeded') {
         stopPolling();
+        rememberJobId(S.jobId);
         if (!job.glbUrl) throw new Error('glbUrl がレスポンスに含まれていません');
         return present({
           glbUrl: job.glbUrl,
@@ -372,7 +429,10 @@
           thumbnailUrl: job.thumbnailUrl,
         });
       }
-      if (job.status === 'failed') return fail(job.error);
+      if (job.status === 'failed') {
+        rememberJobId(null);
+        return fail(job.error);
+      }
 
       const stage = stageOf(job);
       let pct = Number(job.progress) || 3;
@@ -387,6 +447,7 @@
   }
 
   function fail(msg) {
+    rememberJobId(null);
     stopPolling();
     stopTimer();
     S.busy = false;
@@ -394,6 +455,57 @@
     setStatus('err', '失敗');
     showLoader();
     loader().fail(msg);
+    syncPostTools();
+  }
+
+  async function startPrintFix() {
+    if (!canRunPrintFix() || S.busy) return;
+
+    S.busy = true;
+    S.startedAt = Date.now();
+    S.lastPct = 80;
+    S.stage = 'print-analyze';
+    lockUI(true);
+    lockViewer(false);
+    showLoader();
+    setStatus('running', '印刷修正');
+    loader().reset();
+    loader().setStage('print-analyze', 2);
+    loader().setMessage('印刷修正を開始しています…');
+    startTimer();
+
+    try {
+      const res = await fetch(
+        `/api/meshy/jobs/${encodeURIComponent(S.jobId)}/print-fix`,
+        { method: 'POST', credentials: 'include', headers: { Accept: 'application/json' } }
+      );
+      const ct = res.headers.get('content-type') || '';
+      const data = ct.includes('application/json') ? await res.json() : {};
+      if (!res.ok) {
+        throw new Error(data.error || data.message || `HTTP ${res.status}`);
+      }
+      if (data.status === 'succeeded') {
+        if (!data.glbUrl) throw new Error('glbUrl がレスポンスに含まれていません');
+        return present({
+          glbUrl: data.glbUrl,
+          previewGlbUrl: data.previewGlbUrl,
+          thumbnailUrl: data.thumbnailUrl,
+        });
+      }
+      if (data.status === 'failed') {
+        return fail(data.error || '印刷修正に失敗しました');
+      }
+      const stage = stageOf(data);
+      let pct = Number(data.progress) || 3;
+      if (stage !== 'image-to-3d' && stage !== 'single') pct = Math.max(80, S.lastPct);
+      S.lastPct = pct;
+      loader().setStage(stage, pct);
+      if (data.message) loader().setMessage(data.message);
+      S.pollTimer = setTimeout(poll, 1200);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      fail(`印刷修正を開始できませんでした（${msg}）`);
+    }
   }
 
   /* ── simulate (バックエンド無しのプレビュー用) ── */
@@ -483,7 +595,8 @@
       }
       if (!data.jobId) throw new Error('jobId が返りませんでした');
       S.jobId = data.jobId;
-      loader().setMessage('生成サーバーが処理を開始しました…');
+      rememberJobId(S.jobId);
+      loader().setMessage('サーバーで生成を開始しました…');
       S.pollTimer = setTimeout(poll, 1200);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -491,49 +604,18 @@
     }
   });
 
-  /* ── sample ── */
-  async function loadSample() {
-    const ok = ensureViewer();
-    if (!ok) return toast('3Dプレビューを読み込めませんでした');
-    el.empty.hidden = true;
-    try {
-      const info = await window.ModelViewer.load(DEMO_GLB);
-      lockViewer(true);
-      renderStats(info, null);
-      setStatus('idle', 'サンプル');
-      S.result = { glbUrl: DEMO_GLB };
-      setDownload(DEMO_GLB, 'demo-model.glb');
-      el.regen.disabled = false;
-      el.srcThumb.hidden = true;
-      toast('サンプルモデルを読み込みました');
-    } catch (err) {
-      el.empty.hidden = false;
-      toast('サンプルモデルの読み込みに失敗しました');
-    }
-  }
-
-  el.demoBtn.addEventListener('click', loadSample);
-  el.emptySample.addEventListener('click', loadSample);
   el.regen.addEventListener('click', () => {
     if (S.busy) return;
     el.form.scrollIntoView({ block: 'start', behavior: 'smooth' });
     if (S.file) el.submit.focus();
   });
 
-  /* ── boot ── */
-  el.toneSeg.querySelectorAll('button').forEach((b, i) => {
-    Object.assign(b.style, {
-      width: '20px', height: '20px', padding: '0', minHeight: '20px',
-      borderRadius: '50%', background: b.dataset.tone,
-      border: '1px solid rgba(16,22,36,.18)',
-      boxShadow: i === 0 ? '0 0 0 2px var(--color-surface),0 0 0 3.5px var(--color-primary)' : 'none'
-    });
-    b.addEventListener('click', () => {
-      el.toneSeg.querySelectorAll('button').forEach((x) => { x.style.boxShadow = 'none'; });
-      b.style.boxShadow = '0 0 0 2px var(--color-surface),0 0 0 3.5px var(--color-primary)';
-    });
+  el.printFixTool?.addEventListener('click', () => { startPrintFix(); });
+  $$('[data-post-tool].is-soon').forEach((btn) => {
+    btn.addEventListener('click', () => toast('このツールは準備中です'));
   });
 
+  /* ── boot ── */
   el.download.setAttribute('aria-disabled', 'true');
   el.download.classList.add('is-disabled');
   el.download.removeAttribute('href');
@@ -541,4 +623,6 @@
   lockUI(false);
   lockViewer(false);
   updateCount();
+  syncPostTools();
+  resumeActiveJob();
 })();

@@ -15,6 +15,10 @@ export interface MeshyJobPayload {
   runPrintPipeline: boolean;
   /** 入力画像の R2 キー（任意・デバッグ用） */
   inputR2Key?: string;
+  /** 最後に成功した Meshy タスク（生成後の印刷修正などに使用） */
+  lastMeshyTaskId?: string;
+  /** 完了 GLB の R2 キー */
+  outputR2Key?: string;
 }
 
 export interface MeshyJobRow {
@@ -29,6 +33,10 @@ export interface MeshyJobRow {
   glb_url: string | null;
   thumbnail_url: string | null;
   error: string | null;
+  title: string | null;
+  chat_log_id: string | null;
+  output_r2_key: string | null;
+  title_generated_at: number | null;
   created_at: number;
   updated_at: number;
 }
@@ -91,12 +99,23 @@ export async function updateMeshyJob(
     glb_url?: string | null;
     thumbnail_url?: string | null;
     error?: string | null;
+    payload?: MeshyJobPayload;
+    title?: string | null;
+    chat_log_id?: string | null;
+    output_r2_key?: string | null;
+    title_generated_at?: number | null;
   }
 ): Promise<void> {
   const fields: string[] = ["updated_at = ?"];
   const values: unknown[] = [Math.floor(Date.now() / 1000)];
 
+  if (patch.payload !== undefined) {
+    fields.push("payload_json = ?");
+    values.push(JSON.stringify(patch.payload));
+  }
+
   for (const [key, val] of Object.entries(patch)) {
+    if (key === "payload") continue;
     if (val !== undefined) {
       fields.push(`${key} = ?`);
       values.push(val);
@@ -109,8 +128,23 @@ export async function updateMeshyJob(
     .run();
 }
 
+export function jobDeliveryPath(jobId: string): string {
+  return `/api/meshy/jobs/${encodeURIComponent(jobId)}/glb`;
+}
+
 export function jobToJson(row: MeshyJobRow) {
+  const payload = parsePayload(row);
+  const hasR2 = Boolean(payload.outputR2Key);
+  const delivery =
+    row.status === "succeeded" && (hasR2 || row.glb_url)
+      ? jobDeliveryPath(row.id)
+      : null;
+
+  const outputR2Key =
+    row.output_r2_key?.trim() || payload.outputR2Key?.trim() || null;
+
   const body: {
+    jobId: string;
     status: string;
     progress: number;
     message: string | null;
@@ -118,18 +152,25 @@ export function jobToJson(row: MeshyJobRow) {
     glbUrl: string | null;
     thumbnailUrl: string | null;
     error: string | null;
+    title: string | null;
+    chatLogId: string | null;
+    outputR2Key: string | null;
     previewGlbUrl?: string;
   } = {
+    jobId: row.id,
     status: row.status,
     progress: row.progress,
     message: row.message,
     phase: row.phase,
-    glbUrl: row.glb_url,
+    glbUrl: delivery ?? row.glb_url,
     thumbnailUrl: row.thumbnail_url,
     error: row.error,
+    title: row.title ?? null,
+    chatLogId: row.chat_log_id ?? null,
+    outputR2Key,
   };
-  if (row.status === "succeeded" && row.glb_url) {
-    body.previewGlbUrl = `/api/meshy/jobs/${encodeURIComponent(row.id)}/glb`;
+  if (delivery) {
+    body.previewGlbUrl = delivery;
   }
   return body;
 }

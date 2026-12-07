@@ -1,4 +1,4 @@
-/* ModelingLoader — ワールド編集ローディング（8枚カード円環）を meshy-3d 用に適応 */
+/* ModelingLoader — ワールド編集ローディング（8枚カード円環）を RUNA-3D 用に適応 */
 (function () {
   "use strict";
 
