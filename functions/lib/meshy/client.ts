@@ -110,6 +110,46 @@ export function buildImageTo3dBody(opts: {
   };
 }
 
+/** Meshy v2 Multi-Image to 3D（1〜4 枚・Smart Topology 非対応） */
+export function buildMultiImageTo3dBody(opts: {
+  mode: MeshyMode;
+  imageUrls: string[];
+  texturePrompt?: string;
+  printWithColor?: boolean;
+}): Record<string, unknown> {
+  if (opts.imageUrls.length < 1 || opts.imageUrls.length > 4) {
+    throw new Error("multi-image には 1〜4 枚の画像が必要です");
+  }
+
+  const base: Record<string, unknown> = {
+    image_urls: opts.imageUrls,
+    target_formats: ["glb"],
+    should_remesh: false,
+  };
+
+  if (opts.mode === "print") {
+    const shouldTexture = Boolean(opts.printWithColor);
+    const body: Record<string, unknown> = {
+      ...base,
+      ai_model: "meshy-7.1",
+      should_texture: shouldTexture,
+    };
+    if (shouldTexture) {
+      body.texture_model = "meshy-7";
+      if (opts.texturePrompt) body.texture_prompt = opts.texturePrompt;
+    }
+    return body;
+  }
+
+  return {
+    ...base,
+    ai_model: "meshy-7.5",
+    should_texture: true,
+    texture_model: "meshy-n1",
+    texture_image_urls: opts.imageUrls,
+  };
+}
+
 export function glbUrlFromTask(task: MeshyTask): string | null {
   const glb = task.output?.model_urls?.glb;
   return typeof glb === "string" ? glb : null;

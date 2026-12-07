@@ -18,8 +18,12 @@ export type MeshyJobPhase =
 export interface MeshyJobPayload {
   mode: MeshyMode;
   runPrintPipeline: boolean;
+  /** 複数視点入力（Multi-Image to 3D） */
+  multiImage?: boolean;
   /** 入力画像の R2 キー（任意・デバッグ用） */
   inputR2Key?: string;
+  /** 複数入力時の R2 キー（先頭は inputR2Key と同じ） */
+  inputR2Keys?: string[];
   /** 最後に成功した Meshy タスク（生成後の印刷修正などに使用） */
   lastMeshyTaskId?: string;
   /** 完了 GLB の R2 キー */
@@ -59,6 +63,7 @@ export async function insertMeshyJob(
     userId: string;
     payload: MeshyJobPayload;
     activeTaskId: string;
+    message?: string;
   }
 ): Promise<void> {
   const ts = Math.floor(Date.now() / 1000);
@@ -72,7 +77,7 @@ export async function insertMeshyJob(
     .bind(
       row.id,
       row.userId,
-      "Image-to-3D を開始しました",
+      row.message?.trim() || "Image-to-3D を開始しました",
       row.activeTaskId,
       JSON.stringify(row.payload),
       ts,

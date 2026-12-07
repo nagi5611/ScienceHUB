@@ -11,6 +11,7 @@ import { canUserAccessApp } from "../../lib/apps";
 import { RUNA_3D_APP_SLUG } from "../../lib/meshy/constants";
 import {
   buildImageTo3dBody,
+  buildMultiImageTo3dBody,
   meshyCreate,
   type MeshyMode,
 } from "../../lib/meshy/client";
@@ -62,6 +63,30 @@ async function requireRuna3dAccess(
     return jsonError("このアプリへのアクセス権限がありません", 403);
   }
   return { userId: auth.id };
+}
+
+const MAX_RUNA3D_IMAGE_BYTES = 20 * 1024 * 1024;
+const RUNA3D_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+
+function collectGenerateImageFiles(formData: FormData): File[] {
+  const multi = formData
+    .getAll("images")
+    .filter((f): f is File => f instanceof File && f.size > 0);
+  if (multi.length) return multi;
+  const one = formData.get("image");
+  if (one instanceof File && one.size) return [one];
+  return [];
+}
+
+function validateRuna3dImageFile(file: File): string | null {
+  if (file.size > MAX_RUNA3D_IMAGE_BYTES) {
+    return "画像は 20MB 以下にしてください";
+  }
+  const type = file.type || "image/png";
+  if (!RUNA3D_IMAGE_TYPES.has(type)) {
+    return "JPG・PNG・WebP のみ対応しています";
+  }
+  return null;
 }
 
 function scheduleMeshyJobWorker(
@@ -160,12 +185,16 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     return jsonError("multipart/form-data で送信してください", 400);
   }
 
-  const file = formData.get("image");
-  if (!(file instanceof File) || !file.size) {
-    return jsonError("image ファイルが必要です", 400);
+  const imageFiles = collectGenerateImageFiles(formData);
+  if (!imageFiles.length) {
+    return jsonError("image または images ファイルが必要です", 400);
   }
-  if (file.size > 20 * 1024 * 1024) {
-    return jsonError("画像は 20MB 以下にしてください", 400);
+  if (imageFiles.length > 4) {
+    return jsonError("画像は最大 4 枚までです", 400);
+  }
+  for (const file of imageFiles) {
+    const err = validateRuna3dImageFile(file);
+    if (err) return jsonError(err, 400);
   }
 
   const mode = (formData.get("mode")?.toString() ?? "ugc") as MeshyMode;
@@ -191,49 +220,63 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   }
 
   try {
-    const mime = file.type || "image/png";
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const inputId = createId("runa3d_in");
-    let imageUrl: string;
-    let inputR2Key: string;
-    try {
-      const stored = await uploadMeshyInputImage(
-        context.env,
-        context.request,
-        inputId,
-        bytes,
-        mime
-      );
-      imageUrl = stored.imageUrl;
-      inputR2Key = stored.r2Key;
-    } catch (e) {
-      return jsonError(
-        e instanceof Error
-          ? `画像のアップロードに失敗しました: ${e.message}`
-          : "画像のアップロードに失敗しました",
-        502
-      );
+    const imageUrls: string[] = [];
+    const inputR2Keys: string[] = [];
+    for (const file of imageFiles) {
+      const mime = file.type || "image/png";
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const inputId = createId("runa3d_in");
+      try {
+        const stored = await uploadMeshyInputImage(
+          context.env,
+          context.request,
+          inputId,
+          bytes,
+          mime
+        );
+        if (
+          stored.imageUrl.startsWith("data:") ||
+          (!stored.imageUrl.startsWith("http://") &&
+            !stored.imageUrl.startsWith("https://"))
+        ) {
+          return jsonError("入力画像の公開 URL を生成できませんでした", 502);
+        }
+        imageUrls.push(stored.imageUrl);
+        inputR2Keys.push(stored.r2Key);
+      } catch (e) {
+        return jsonError(
+          e instanceof Error
+            ? `画像のアップロードに失敗しました: ${e.message}`
+            : "画像のアップロードに失敗しました",
+          502
+        );
+      }
     }
 
-    if (
-      imageUrl.startsWith("data:") ||
-      (!imageUrl.startsWith("http://") && !imageUrl.startsWith("https://"))
-    ) {
-      return jsonError("入力画像の公開 URL を生成できませんでした", 502);
-    }
+    const useMultiImage = imageUrls.length > 1;
+    const body = useMultiImage
+      ? buildMultiImageTo3dBody({
+          mode,
+          imageUrls,
+          texturePrompt,
+          printWithColor,
+        })
+      : buildImageTo3dBody({
+          mode,
+          imageUrl: imageUrls[0]!,
+          texturePrompt,
+          printWithColor,
+          smartTopology,
+          targetPolycount,
+        });
 
-    const body = buildImageTo3dBody({
-      mode,
-      imageUrl,
-      texturePrompt,
-      printWithColor,
-      smartTopology,
-      targetPolycount,
-    });
+    const meshyPath = useMultiImage
+      ? "/openapi/v2/multi-image-to-3d"
+      : "/openapi/v2/image-to-3d";
 
     let created;
     try {
-      created = await meshyCreate(apiKey, "/openapi/v2/image-to-3d", body);
+      created = await meshyCreate(apiKey, meshyPath, body);
     } catch (e) {
       return jsonError(
         e instanceof Error ? e.message : "3D 生成リクエストに失敗しました",
@@ -251,10 +294,15 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     await insertMeshyJob(db, {
       id: jobId,
       userId: access.userId,
+      message: useMultiImage
+        ? "Multi-Image to 3D を開始しました"
+        : "Image-to-3D を開始しました",
       payload: {
         mode,
         runPrintPipeline: mode === "print" && runPrintPipeline,
-        inputR2Key,
+        multiImage: useMultiImage,
+        inputR2Key: inputR2Keys[0],
+        inputR2Keys,
       },
       activeTaskId: meshyTaskId,
     });
