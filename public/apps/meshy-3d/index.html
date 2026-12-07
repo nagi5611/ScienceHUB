@@ -1,106 +1,284 @@
 <!DOCTYPE html>
 <html lang="ja">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="icon" href="/icons/favicon-32.png" sizes="32x32" type="image/png">
-  <meta name="theme-color" content="#8B5CF6">
-  <title>3Dモデル生成ルナ — ScienceHUB</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/css/mobile-shell.css">
-  <link rel="stylesheet" href="/css/dashboard.css">
-  <link rel="stylesheet" href="/apps/meshy-3d/styles.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3Dスタジオ — 画像から3Dモデル｜ScienceHUB</title>
+<meta name="description" content="1枚の画像から3Dモデル（GLB）を生成する校内ツール。">
+<link rel="icon" href="assets/icon-192.png">
+<link rel="stylesheet" href="colors_and_type.css">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="model-loader.css">
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
 </head>
-<body class="meshy-app">
-  <header class="meshy-header">
-    <a href="/" class="meshy-back">← ダッシュボード</a>
-    <h1 class="meshy-title">3Dモデル生成ルナ</h1>
-    <span class="meshy-badge">Luna</span>
-  </header>
+<body class="ds-body">
 
-  <main class="meshy-main">
-    <section class="meshy-card">
-      <h2 class="meshy-section-title">生成モード</h2>
-      <div class="meshy-modes" role="radiogroup" aria-label="生成モード">
-        <label class="meshy-mode">
-          <input type="radio" name="mode" value="print" />
-          <span class="meshy-mode-label">3D Print</span>
-          <span class="meshy-mode-desc">meshy-7.1・印刷向け</span>
-        </label>
-        <label class="meshy-mode">
-          <input type="radio" name="mode" value="lowpoly" checked />
-          <span class="meshy-mode-label">Low-poly</span>
-          <span class="meshy-mode-desc">t2/t2.5 + n1</span>
-        </label>
-        <label class="meshy-mode">
-          <input type="radio" name="mode" value="ugc" />
-          <span class="meshy-mode-label">UGC / 小物</span>
-          <span class="meshy-mode-desc">t2 + n1</span>
-        </label>
+<header class="site-header">
+  <div class="header-inner">
+    <a class="brand" href="/">
+      <img src="assets/icon-192.png" alt="松山南高校 自然科学部">
+      ScienceHUB<span>3Dスタジオ</span>
+    </a>
+    <div class="hdr-spacer"></div>
+    <div class="hdr-meta">
+      <a class="btn btn-secondary" href="/apps/3dprint-reservation/" rel="noopener">印刷の予約 →</a>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <div class="workspace">
+
+    <!-- ───────── setup ───────── -->
+    <form class="card panel" id="setupForm" novalidate>
+
+      <div class="panel-h">
+        <h2>生成の設定</h2>
       </div>
-    </section>
 
-    <section class="meshy-card" id="mode-options">
-      <h2 class="meshy-section-title">オプション</h2>
-      <div class="meshy-field meshy-print-only" hidden>
-        <label class="meshy-check">
-          <input type="checkbox" id="printWithColor" />
-          カラー（meshy-7）
+      <!-- 01 image -->
+      <div class="block" id="blockImage">
+        <div class="block-h">
+          <span class="stepno" id="noImage">1</span>
+          <h3>画像を選ぶ</h3>
+          <span class="opt">必須</span>
+        </div>
+        <p class="block-sub">被写体が1つ、背景がシンプルな写真ほど形が安定します。</p>
+
+        <label class="drop" id="dropZone" for="fileInput" tabindex="0">
+          <span class="plus" aria-hidden="true">+</span>
+          <b>ここに画像をドロップ</b>
+          <small>またはクリックしてファイルを選択<br>JPG・PNG・WebP／20MBまで</small>
+          <input class="vh" type="file" id="fileInput" accept="image/jpeg,image/png,image/webp">
         </label>
-        <label class="meshy-check">
-          <input type="checkbox" id="runPrintPipeline" checked />
-          印刷解析・修復（analyze → repair）
-        </label>
+
+        <div class="file" id="fileCard" hidden>
+          <div class="file-thumb"><img id="fileThumb" alt="選択した画像のプレビュー"></div>
+          <div class="file-meta">
+            <b id="fileName">—</b>
+            <small id="fileInfo">—</small>
+          </div>
+          <button type="button" class="btn btn-ghost file-x" id="fileClear" aria-label="選択した画像を取り消す">×</button>
+        </div>
       </div>
-      <div class="meshy-field meshy-lowpoly-only">
-        <label>
-          Smart Topology
-          <select id="smartTopology">
-            <option value="meshy-t2.5">meshy-t2.5</option>
-            <option value="meshy-t2">meshy-t2</option>
-          </select>
-        </label>
-        <label>
-          目標ポリ数
-          <input type="number" id="targetPolycount" min="100" max="30000" value="4000" />
-        </label>
+
+      <!-- 02 mode -->
+      <div class="block">
+        <div class="block-h">
+          <span class="stepno" id="noMode">2</span>
+          <h3>生成モード</h3>
+        </div>
+        <p class="block-sub">用途で選びます。あとから作り直すこともできます。</p>
+        <div class="modes" role="radiogroup" aria-label="生成モード">
+          <label class="mode on" data-mode="print">
+            <input type="radio" name="mode" value="print" checked>
+            <span class="mk" aria-hidden="true"></span>
+            <span class="mode-b">
+              <b>3Dプリント</b>
+              <small>印刷用の形状。テクスチャなしが基本で、色を付けることもできます。</small>
+            </span>
+            <span class="mode-tag">M1</span>
+          </label>
+          <label class="mode" data-mode="lowpoly">
+            <input type="radio" name="mode" value="lowpoly">
+            <span class="mk" aria-hidden="true"></span>
+            <span class="mode-b">
+              <b>ローポリ</b>
+              <small>面数を抑えた軽いモデル。画像の色をテクスチャとして貼ります。</small>
+            </span>
+            <span class="mode-tag">ML</span>
+          </label>
+          <label class="mode" data-mode="ugc">
+            <input type="radio" name="mode" value="ugc">
+            <span class="mk" aria-hidden="true"></span>
+            <span class="mode-b">
+              <b>UGC・小物</b>
+              <small>ゲームや動画に置く小道具向け。設定はほぼ固定です。</small>
+            </span>
+            <span class="mode-tag">MP</span>
+          </label>
+        </div>
       </div>
-      <div class="meshy-field meshy-texture-prompt">
-        <label>
-          テクスチャプロンプト（任意・3D Print カラー時）
-          <textarea id="texturePrompt" rows="2" placeholder="例: matte plastic, worn edges"></textarea>
-        </label>
+
+      <!-- 03 options -->
+      <div class="block">
+        <div class="block-h">
+          <span class="stepno" id="noOpt">3</span>
+          <h3>オプション</h3>
+          <span class="opt" id="optModeName">3Dプリント</span>
+        </div>
+
+        <!-- print -->
+        <div data-pane="print">
+          <label class="check">
+            <input type="checkbox" id="printWithColor">
+            <span class="bx" aria-hidden="true"></span>
+            <span class="check-b"><b>カラーにする</b>
+              <small>オフのときは無テクスチャの形状だけを出力します。</small>
+            </span>
+          </label>
+
+          <div class="field" style="margin-top:8px">
+            <label class="flabel" for="texturePrompt">
+              <span>テクスチャの指示</span>
+              <span class="hint" id="tpCount">0 / 200</span>
+            </label>
+            <textarea id="texturePrompt" maxlength="200" disabled placeholder="例：つやのない白いPLA、薄い灰色の陰影、汚れなし"></textarea>
+            <div class="under">
+              <span id="tpState">カラーをオンにすると入力できます</span>
+            </div>
+          </div>
+
+          <label class="check">
+            <input type="checkbox" id="runPrintPipeline">
+            <span class="bx" aria-hidden="true"></span>
+            <span class="check-b"><b>解析＋修復を実行</b>
+              <small>印刷可否の解析のあと、メッシュの修復を続けます。時間は長くなります。</small>
+            </span>
+          </label>
+          <div class="note warn"><i>注意</i><span>処理は校内ネットワーク上のサーバーで実行されます。生成中はタブを閉じないでください。</span></div>
+        </div>
+
+        <!-- lowpoly -->
+        <div data-pane="lowpoly" hidden>
+          <div class="field">
+            <span class="flabel"><span>精度</span><span class="hint">面の流れ</span></span>
+            <div class="seg" style="width:100%" id="topoSeg">
+              <button type="button" class="on" data-topo="standard" style="flex:1">標準</button>
+              <button type="button" data-topo="precise" style="flex:1">高精度</button>
+            </div>
+            <div class="under"><span>高精度は面の流れがきれいに出やすく、処理は少し長くなります。</span></div>
+          </div>
+          <div class="field">
+            <label class="flabel" for="polyLow"><span>目標の面数</span><span class="hint">任意</span></label>
+            <div class="inline">
+              <input type="number" id="polyLow" value="4000" min="500" max="20000" step="500" inputmode="numeric">
+              <span class="unit">面</span>
+            </div>
+            <div class="under"><span>省略すると 4000 面で生成します。</span></div>
+          </div>
+          <div class="note tip"><i>ヒント</i><span>このモードでは入力画像がそのままテクスチャの参照になります。テクスチャの指示テキストは送信されません。</span></div>
+        </div>
+
+        <!-- ugc -->
+        <div data-pane="ugc" hidden>
+          <div class="field">
+            <label class="flabel" for="polyUgc"><span>目標の面数</span><span class="hint">任意</span></label>
+            <div class="inline">
+              <input type="number" id="polyUgc" value="4000" min="500" max="20000" step="500" inputmode="numeric">
+              <span class="unit">面</span>
+            </div>
+            <div class="under"><span>ゲームの小物なら 3000〜6000 面が目安です。</span></div>
+          </div>
+          <div class="note plain"><i>固定</i><span>形状とテクスチャは固定の組み合わせです。画像の色がそのまま乗ります。</span></div>
+        </div>
       </div>
-    </section>
 
-    <section class="meshy-card">
-      <h2 class="meshy-section-title">画像</h2>
-      <label class="meshy-upload">
-        <input type="file" id="imageInput" accept="image/jpeg,image/png,image/webp" hidden />
-        <span id="uploadLabel">クリックまたはドロップで画像を選択</span>
-        <img id="preview" alt="" hidden />
-      </label>
-    </section>
+      <!-- summary -->
+      <div class="block" style="padding-top:14px">
+        <dl class="spec" id="specList" aria-live="polite">
+          <div class="spec-row"><dt>ジオメトリ</dt><dd id="specGeo">M1</dd></div>
+          <div class="spec-row"><dt>テクスチャ</dt><dd id="specTex">なし（無テクスチャ）</dd></div>
+          <div class="spec-row"><dt>後処理</dt><dd id="specPost">なし</dd></div>
+        </dl>
+      </div>
 
-    <button type="button" class="meshy-submit" id="generateBtn" disabled>3D を生成</button>
+      <div class="submit">
+        <button class="btn btn-primary btn-lg" type="submit" id="submitBtn">
+          <span id="submitLabel">3Dモデルを生成</span>
+        </button>
+        <div class="under"><b>目安 30秒〜3分</b>／生成中は設定を変更できません</div>
+        <div class="demo">
+          <button type="button" class="linkbtn" id="demoBtn">サンプルモデルで操作を試す</button>
+        </div>
+      </div>
+    </form>
 
-    <section class="meshy-card" id="progressCard" hidden>
-      <h2 class="meshy-section-title">進捗</h2>
-      <p id="progressMessage">—</p>
-      <progress id="progressBar" max="100" value="0"></progress>
-    </section>
+    <!-- ───────── viewer ───────── -->
+    <div class="col-right">
 
-    <section class="meshy-card" id="resultCard" hidden>
-      <h2 class="meshy-section-title">結果</h2>
-      <img id="thumb" alt="プレビュー" class="meshy-thumb" hidden />
-      <a id="downloadLink" class="meshy-download" href="#" download="model.glb" hidden>GLB をダウンロード</a>
-      <p id="errorText" class="meshy-error" hidden></p>
-    </section>
-  </main>
+      <section class="card viewer" aria-label="3Dプレビュー">
+        <div class="v-h">
+          <h2>プレビュー <span class="status" id="statusPill"><span class="sdot"></span><span id="statusText">待機中</span></span></h2>
+          <div class="v-actions">
+            <button type="button" class="btn btn-secondary" id="resetView" disabled>視点を戻す</button>
+            <a class="btn btn-primary" id="downloadBtn" aria-disabled="true" download="model.glb" href="#" role="button">GLBをダウンロード</a>
+          </div>
+        </div>
 
-  <script src="/apps/meshy-3d/app.js" type="module"></script>
+        <div class="v-tools">
+          <span class="lbl">表示</span>
+          <div class="seg" id="shadeSeg">
+            <button type="button" class="on" data-shade="solid" disabled>ソリッド</button>
+            <button type="button" data-shade="wire" disabled>ワイヤー</button>
+          </div>
+          <span class="sep" aria-hidden="true"></span>
+          <span class="lbl">素材</span>
+          <div class="seg" id="toneSeg">
+            <button type="button" class="on" data-tone="#e6e7ea" disabled aria-label="マット白"></button>
+            <button type="button" data-tone="#9aa1ad" disabled aria-label="グレー"></button>
+            <button type="button" data-tone="#f38020" disabled aria-label="オレンジ"></button>
+          </div>
+          <div class="right">
+            <button type="button" class="btn btn-ghost" id="gridBtn" disabled aria-pressed="true">グリッド</button>
+            <button type="button" class="btn btn-ghost" id="spinBtn" disabled aria-pressed="false">自動回転</button>
+          </div>
+        </div>
+
+        <div class="canvas-wrap" id="canvasWrap">
+          <div class="canvas-host" id="canvasHost"></div>
+
+          <div class="ph-empty" id="emptyState">
+            <b>まだモデルがありません</b>
+            <small>左の設定で画像を選ぶと、生成の進み具合がここに表示され、完了したモデルをその場で回して確認できます。</small>
+            <button type="button" class="btn btn-secondary sample" id="emptySample">サンプルを見る</button>
+          </div>
+
+          <div class="gen-layer" id="genLayer" hidden>
+            <div id="loaderHost"></div>
+          </div>
+
+          <div class="src-thumb" id="srcThumb" hidden><div class="im"><img id="srcThumbImg" alt=""></div><span>入力画像</span></div>
+        </div>
+
+        <div class="v-foot">
+          <div class="stats" id="stats">
+            <div class="stat"><span>ポリゴン</span><b>—</b></div>
+            <div class="stat"><span>頂点</span><b>—</b></div>
+            <div class="stat"><span>マテリアル</span><b>—</b></div>
+            <div class="stat"><span>処理時間</span><b>—</b></div>
+          </div>
+          <div class="v-actions">
+            <button type="button" class="btn btn-secondary" id="regenBtn" disabled>もう一度生成</button>
+          </div>
+        </div>
+      </section>
+
+    </div>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="footer-inner">
+    <div class="footer-club">
+      <img src="assets/icon-192.png" alt="">
+      <div><b>松山南高校 自然科学部／3Dモデル班</b><span>ScienceHUB 3Dスタジオ — 校内利用限定</span></div>
+    </div>
+  </div>
+</footer>
+
+<div class="page-toast" id="toast" role="status" aria-live="polite"></div>
+
+<script type="module" src="js-viewer.js"></script>
+<script src="js-model-loader.js"></script>
+<script src="js-app.js"></script>
 </body>
 </html>
