@@ -27,6 +27,9 @@ RUNA_MAX_TOOL_ROUNDS=12
 # Runa Web 検索（Exa Search API — exa_search）
 # EXA_API_KEY=
 
+# Meshy Image-to-3D（/apps/meshy-3d）
+# MESHY_API_KEY=
+
 # 3D印刷 予約者向けメール（Email Service REST API — Pages）
 # PRINT_3D_EMAIL_FROM=noreply@yourdomain.com
 # PRINT_3D_EMAIL_FROM_NAME=ScienceHUB 3D印刷
