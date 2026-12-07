@@ -3,12 +3,8 @@
  */
 
 import { meshyCreate } from "./client";
-import {
-  getMeshyJob,
-  parsePayload,
-  updateMeshyJob,
-  type MeshyJobRow,
-} from "./jobs";
+import { getMeshyJob, updateMeshyJob, type MeshyJobRow } from "./jobs";
+import { requireMeshyInputTaskId } from "./job-meshy-input";
 
 /**
  * 成功済みジョブに対し print/analyze タスクを起動し、phase を print_analyze に戻す
@@ -22,13 +18,7 @@ export async function startJobPrintFix(
     throw new Error("完了したジョブのみ印刷修正できます");
   }
 
-  const payload = parsePayload(row);
-  const inputTaskId = payload.lastMeshyTaskId?.trim();
-  if (!inputTaskId) {
-    throw new Error(
-      "このジョブには Meshy タスク ID が保存されていません。モデルを再生成してからお試しください。"
-    );
-  }
+  const inputTaskId = requireMeshyInputTaskId(row);
 
   const { task: analyzeCreated } = await meshyCreate(
     apiKey,

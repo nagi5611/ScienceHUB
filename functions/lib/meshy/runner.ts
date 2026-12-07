@@ -163,6 +163,8 @@ export async function advanceMeshyJob(
     });
   } else if (row.phase === "print_repair") {
     await completeJobWithGlb(env, db, row, payload, task, glbUrlFromTask(task));
+  } else if (row.phase === "uv_unwrap" || row.phase === "retexture") {
+    await completeJobWithGlb(env, db, row, payload, task, glbUrlFromTask(task));
   }
 
   const updated = await getMeshyJob(db, row.id, row.user_id);

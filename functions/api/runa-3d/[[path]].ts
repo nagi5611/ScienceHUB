@@ -29,6 +29,8 @@ import {
 import { deleteMeshyJobForUser } from "../../lib/meshy/job-delete";
 import { runMeshyJobUntilSettled } from "../../lib/meshy/background";
 import { startJobPrintFix } from "../../lib/meshy/print-fix";
+import { startJobUvUnwrap } from "../../lib/meshy/uv-unwrap";
+import { startJobRetexture } from "../../lib/meshy/retexture";
 
 const MAX_JOB_TITLE_LEN = 48;
 import { generateMeshyJobTitle } from "../../lib/meshy/title-generate";
@@ -102,10 +104,15 @@ async function handleGenerateTitle(
   }
 }
 
-async function handlePrintFix(
+async function handlePostProcessStart(
   context: Parameters<PagesFunction<Env>>[0],
   jobId: string,
-  access: { userId: string }
+  access: { userId: string },
+  start: (
+    db: D1Database,
+    apiKey: string,
+    row: Awaited<ReturnType<typeof getMeshyJob>>
+  ) => Promise<NonNullable<Awaited<ReturnType<typeof getMeshyJob>>>>
 ): Promise<Response> {
   let apiKey: string;
   try {
@@ -121,14 +128,70 @@ async function handlePrintFix(
   }
 
   try {
-    const working = await startJobPrintFix(db, apiKey, row);
+    const working = await start(db, apiKey, row);
     scheduleMeshyJobWorker(context, jobId, access.userId);
     return Response.json(jobToJson(working));
   } catch (e) {
-    const msg = e instanceof Error ? e.message : "印刷修正の開始に失敗しました";
-    const status = /のみ|保存されていません/.test(msg) ? 400 : 502;
+    const msg = e instanceof Error ? e.message : "処理の開始に失敗しました";
+    const status = /のみ|保存されていません|必要です|再生成/.test(msg) ? 400 : 502;
     return jsonError(msg, status);
   }
+}
+
+async function handlePrintFix(
+  context: Parameters<PagesFunction<Env>>[0],
+  jobId: string,
+  access: { userId: string }
+): Promise<Response> {
+  return handlePostProcessStart(context, jobId, access, (db, apiKey, row) =>
+    startJobPrintFix(db, apiKey, row!)
+  );
+}
+
+async function handleUvUnwrap(
+  context: Parameters<PagesFunction<Env>>[0],
+  jobId: string,
+  access: { userId: string }
+): Promise<Response> {
+  return handlePostProcessStart(context, jobId, access, (db, apiKey, row) =>
+    startJobUvUnwrap(db, apiKey, row!)
+  );
+}
+
+async function handleRetexture(
+  context: Parameters<PagesFunction<Env>>[0],
+  jobId: string,
+  access: { userId: string }
+): Promise<Response> {
+  let body: {
+    texturePrompt?: unknown;
+    useSourceImage?: unknown;
+    textureModel?: unknown;
+  };
+  try {
+    body = (await context.request.json()) as typeof body;
+  } catch {
+    body = {};
+  }
+
+  const texturePrompt =
+    typeof body.texturePrompt === "string" ? body.texturePrompt : "";
+  const useSourceImage = body.useSourceImage === true;
+  const textureModelRaw = body.textureModel?.toString() ?? "meshy-n1";
+  const textureModel =
+    textureModelRaw === "meshy-7" ||
+    textureModelRaw === "meshy-n1" ||
+    textureModelRaw === "meshy-6-lite"
+      ? textureModelRaw
+      : "meshy-n1";
+
+  return handlePostProcessStart(context, jobId, access, (db, apiKey, row) =>
+    startJobRetexture(context.env, db, apiKey, row!, {
+      texturePrompt,
+      useSourceImage,
+      textureModel,
+    })
+  );
 }
 
 export const onRequestPost: PagesFunction<Env> = async (context) => {
@@ -138,6 +201,12 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   const segments = runa3dPathSegments(context.params.path);
   if (segments[0] === "jobs" && segments[1] && segments[2] === "print-fix") {
     return handlePrintFix(context, segments[1], access);
+  }
+  if (segments[0] === "jobs" && segments[1] && segments[2] === "uv-unwrap") {
+    return handleUvUnwrap(context, segments[1], access);
+  }
+  if (segments[0] === "jobs" && segments[1] && segments[2] === "retexture") {
+    return handleRetexture(context, segments[1], access);
   }
   if (segments[0] === "jobs" && segments[1] && segments[2] === "generate-title") {
     return handleGenerateTitle(context, segments[1], access);
