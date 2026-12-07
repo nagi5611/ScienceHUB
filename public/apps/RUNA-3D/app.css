@@ -281,10 +281,23 @@ input:disabled,textarea:disabled{background:var(--color-surface-muted);color:var
 .rail-toggle{display:none!important}
 
 .rail{
-  width:296px;flex:0 0 296px;position:sticky;top:61px;height:calc(100vh - 61px);
+  width:296px;flex:0 0 296px;
   display:flex;flex-direction:column;background:var(--color-surface);
   border-right:1px solid var(--color-border);overflow:hidden;
   transition:width .22s var(--ease-out),flex-basis .22s var(--ease-out);
+}
+
+/* デスクトップ: 履歴レールを固定（本文スクロール・ページ内遷移で動かない） */
+@media (min-width:1181px){
+  .shell{
+    padding-left:296px;
+    transition:padding-left .22s var(--ease-out);
+  }
+  .shell.is-rail-collapsed{padding-left:64px}
+  .rail{
+    position:fixed;left:0;top:61px;z-index:25;
+    height:calc(100vh - 61px);
+  }
 }
 .rail-h{display:flex;align-items:center;gap:6px;padding:14px 12px 10px}
 .rail-new{
