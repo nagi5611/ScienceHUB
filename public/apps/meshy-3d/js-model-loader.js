@@ -24,6 +24,7 @@
     "仕上げています",
   ];
   const COLLAPSE_GAP_MS = 85;
+  const REVEAL_GAP_MS = 95;
   const REDUCED =
     window.matchMedia &&
     window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -75,6 +76,11 @@
       this.done = false;
       this.slots = [];
       this.collapsing = false;
+      this.revealedIndex = -1;
+      this.targetIndex = -1;
+      this.activeCardIndex = -1;
+      this.revealTimer = null;
+      this.revealRunning = false;
       this.build();
       this.fit();
       this._onResize = () => this.fit();
@@ -131,23 +137,107 @@
       this.host.classList.add("desc-swap");
     }
 
-    setCardsFromProgress(p) {
-      const idx = p >= 100 ? N - 1 : Math.min(N - 1, Math.max(0, Math.floor((p / 100) * N)));
+    cardProgressForStage(key, pct) {
+      if (key === "print-analyze") {
+        return Math.max(0, Math.min(100, ((pct - 80) / 10) * 100));
+      }
+      if (key === "print-repair") {
+        return Math.max(0, Math.min(100, ((pct - 90) / 10) * 100));
+      }
+      return pct;
+    }
+
+    indexFromProgress(cardPct) {
+      if (cardPct >= 100) return N - 1;
+      return Math.min(N - 1, Math.max(0, Math.floor((cardPct / 100) * N)));
+    }
+
+    resetCardReveal() {
+      if (this.revealTimer != null) {
+        clearTimeout(this.revealTimer);
+        this.revealTimer = null;
+      }
+      this.revealRunning = false;
+      this.revealedIndex = -1;
+      this.targetIndex = -1;
+      this.activeCardIndex = -1;
+      this.slots.forEach((s) => s.classList.remove("in", "is-active"));
+      this.barFill.style.width = "0%";
+    }
+
+    applyCardVisuals() {
+      const active = this.activeCardIndex;
       this.slots.forEach((slot, k) => {
-        slot.classList.toggle("in", k <= idx);
-        slot.classList.toggle("is-active", k === idx && p < 100 && !this.done);
+        slot.classList.toggle("in", k <= this.revealedIndex);
+        slot.classList.toggle(
+          "is-active",
+          k === active && this.pct < 100 && !this.done
+        );
       });
-      const barPct = p >= 100 ? 100 : ((idx + 1) / N) * 100;
+      const barPct =
+        this.revealedIndex < 0
+          ? 0
+          : this.revealedIndex >= N - 1
+            ? 100
+            : ((this.revealedIndex + 1) / N) * 100;
       this.barFill.style.width = barPct.toFixed(1) + "%";
+    }
+
+    pumpReveal() {
+      if (this.done || this.collapsing) {
+        this.revealRunning = false;
+        return;
+      }
+      if (this.revealedIndex >= this.targetIndex) {
+        this.applyCardVisuals();
+        this.revealRunning = false;
+        return;
+      }
+      this.revealRunning = true;
+      const step = () => {
+        if (this.done || this.collapsing) {
+          this.revealRunning = false;
+          return;
+        }
+        if (this.revealedIndex < this.targetIndex) {
+          this.revealedIndex += 1;
+          this.applyCardVisuals();
+        }
+        if (this.revealedIndex < this.targetIndex) {
+          if (REDUCED) {
+            step();
+          } else {
+            this.revealTimer = setTimeout(step, REVEAL_GAP_MS);
+          }
+        } else {
+          this.revealRunning = false;
+        }
+      };
+      step();
+    }
+
+    setCardsFromProgress(p) {
+      const cardP = this.cardProgressForStage(this.stageKey, p);
+      const idx = this.indexFromProgress(cardP);
+      this.activeCardIndex = idx;
+      this.targetIndex = Math.max(this.targetIndex, idx);
       if (!this.stageKey && this.title) {
         this.title.textContent = PROGRESS_LABELS[idx] || PROGRESS_LABELS[0];
       }
+      if (REDUCED) {
+        this.revealedIndex = this.targetIndex;
+        this.applyCardVisuals();
+        return;
+      }
+      if (!this.revealRunning) this.pumpReveal();
+      else this.applyCardVisuals();
     }
 
     setStage(key, pct) {
       const st = STAGES[key] || STAGES.single;
       if (this.stageKey !== key) {
         this.stageKey = key;
+        this.resetCardReveal();
         this.pill.innerHTML = `STEP <b>${String(st.no).padStart(2, "0")}</b><em>/</em>${String(st.of).padStart(2, "0")}`;
         this.title.textContent = st.title;
         this.sub.textContent = st.sub;
@@ -207,6 +297,11 @@
 
     fail(msg) {
       this.done = true;
+      if (this.revealTimer != null) {
+        clearTimeout(this.revealTimer);
+        this.revealTimer = null;
+      }
+      this.revealRunning = false;
       this.host.classList.add("is-failed");
       this.slots.forEach((s) => s.classList.remove("is-active"));
       this.pill.innerHTML = '<span class="ml-ok bad"><i>!</i>失敗</span>';
@@ -237,11 +332,12 @@
       this.collapsing = false;
       this.stageKey = "";
       this.pct = 0;
+      this.revealedMax = -1;
       this.host.classList.remove("is-failed");
       this.stage.classList.remove("is-collapsed");
       this.barFill.parentElement.classList.remove("ok");
-      this.barFill.style.width = "0%";
-      this.slots.forEach((s) => s.classList.remove("in", "is-active", "is-gone"));
+      this.resetCardReveal();
+      this.slots.forEach((s) => s.classList.remove("is-gone"));
       this.desc.querySelector(".ml-errcard")?.remove();
       this.desc.querySelector(".ml-retry")?.remove();
       this.pill.innerHTML = 'STEP <b>01</b><em>/</em>08';
@@ -250,6 +346,7 @@
     }
 
     destroy() {
+      if (this.revealTimer != null) clearTimeout(this.revealTimer);
       window.removeEventListener("resize", this._onResize);
       this.host.innerHTML = "";
     }
