@@ -8,7 +8,7 @@ import { createId, jsonError } from "../../lib/types";
 import { getDb } from "../../lib/db";
 import { requireUser } from "../../lib/auth";
 import { canUserAccessApp } from "../../lib/apps";
-import { MESHY_3D_APP_SLUG } from "../../lib/meshy/constants";
+import { RUNA_3D_APP_SLUG } from "../../lib/meshy/constants";
 import {
   buildImageTo3dBody,
   meshyCreate,
@@ -45,7 +45,7 @@ async function requireMeshyAccess(
   const auth = await requireUser(request, env);
   if (auth instanceof Response) return auth;
   const db = getDb(env);
-  const allowed = await canUserAccessApp(db, auth.id, MESHY_3D_APP_SLUG);
+  const allowed = await canUserAccessApp(db, auth.id, RUNA_3D_APP_SLUG);
   if (!allowed) {
     return jsonError("このアプリへのアクセス権限がありません", 403);
   }
