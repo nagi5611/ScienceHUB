@@ -23,7 +23,7 @@ INSERT OR IGNORE INTO hub_apps (
 ) VALUES (
   'app_meshy_3d',
   'meshy-3d',
-  'Image to 3D（Meshy）',
+  '3Dモデル生成ルナ',
   '1枚の画像から 3D モデル（GLB）を生成。印刷・低ポリ・ゲーム小物向けモード',
   '/apps/meshy-3d/',
   '🧊',
