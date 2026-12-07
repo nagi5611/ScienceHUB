@@ -15,11 +15,7 @@ import {
   toDataUri,
   type MeshyMode,
 } from "../../lib/meshy/client";
-import {
-  getMeshyJob,
-  insertMeshyJob,
-  jobToJson,
-} from "../../lib/meshy/jobs";
+import { getMeshyJob, insertMeshyJob } from "../../lib/meshy/jobs";
 import { advanceMeshyJob } from "../../lib/meshy/runner";
 
 function meshyApiKey(env: Env): string {
@@ -123,7 +119,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     );
   }
 
-  const jobId = createId();
+  const jobId = createId("meshy_job");
   const db = getDb(context.env);
   await insertMeshyJob(db, {
     id: jobId,
