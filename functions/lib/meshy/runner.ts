@@ -88,6 +88,7 @@ export async function advanceMeshyJob(
       });
     } else {
       const glb = glbUrlFromTask(task);
+      const nextPayload = { ...payload, lastMeshyTaskId: task.id };
       await updateMeshyJob(db, row.id, {
         status: "succeeded",
         phase: "done",
@@ -96,6 +97,7 @@ export async function advanceMeshyJob(
         glb_url: glb,
         thumbnail_url: task.output?.thumbnail_url ?? null,
         active_task_id: null,
+        payload: nextPayload,
       });
     }
   } else if (row.phase === "print_analyze") {
@@ -112,6 +114,7 @@ export async function advanceMeshyJob(
     });
   } else if (row.phase === "print_repair") {
     const glb = glbUrlFromTask(task);
+    const nextPayload = { ...payload, lastMeshyTaskId: task.id };
     await updateMeshyJob(db, row.id, {
       status: "succeeded",
       phase: "done",
@@ -120,6 +123,7 @@ export async function advanceMeshyJob(
       glb_url: glb,
       thumbnail_url: task.output?.thumbnail_url ?? null,
       active_task_id: null,
+      payload: nextPayload,
     });
   }
 

@@ -1,5 +1,6 @@
 /* ScienceHUB 3Dスタジオ — UI
    POST /api/meshy/generate (FormData) -> {jobId}
+   POST /api/meshy/jobs/:jobId/print-fix -> job JSON（生成後の印刷修正）
    GET  /api/meshy/jobs/:jobId -> {status, progress, message, glbUrl?, previewGlbUrl?, thumbnailUrl?, error?} */
 (() => {
   'use strict';
@@ -32,7 +33,8 @@
     resetView: $('#resetView'), download: $('#downloadBtn'),
     shadeSeg: $('#shadeSeg'), toneSeg: $('#toneSeg'),
     gridBtn: $('#gridBtn'), spinBtn: $('#spinBtn'),
-    stats: $('#stats'), regen: $('#regenBtn'), toast: $('#toast')
+    stats: $('#stats'), regen: $('#regenBtn'), toast: $('#toast'),
+    postToolsPanel: $('#postToolsPanel'), printFixTool: $('[data-post-tool="print-fix"]')
   };
 
   /* ── toast ── */
@@ -179,6 +181,19 @@
     el.statusText.textContent = text;
   }
 
+  function canRunPrintFix() {
+    return Boolean(S.jobId) && Boolean(S.result) && !S.result.demo && !S.simulate;
+  }
+
+  function syncPostTools() {
+    const show = Boolean(S.result);
+    if (el.postToolsPanel) el.postToolsPanel.hidden = !show;
+    if (!el.printFixTool) return;
+    const ok = canRunPrintFix() && !S.busy;
+    el.printFixTool.disabled = !ok;
+    el.printFixTool.setAttribute('aria-disabled', ok ? 'false' : 'true');
+  }
+
   function lockUI(busy) {
     S.busy = busy;
     [el.colorChk, el.pipelineChk, el.polyLow, el.polyUgc].forEach((c) => { c.disabled = busy; });
@@ -189,6 +204,7 @@
     el.regen.disabled = busy || !S.result;
     el.fileClear.disabled = busy;
     el.submit.dataset.loading = busy ? 'true' : 'false';
+    syncPostTools();
     sync();
   }
 
@@ -337,9 +353,11 @@
       renderStats(info, secs);
       toast('プレビューを表示しました', '完了');
       setTimeout(() => hideLoader(), 1500);
+      syncPostTools();
     } catch (err) {
       toast('モデルの読み込みに失敗しました。GLBを保存して確認してください。');
       setTimeout(() => hideLoader(), 1500);
+      syncPostTools();
     }
   }
 
@@ -394,6 +412,57 @@
     setStatus('err', '失敗');
     showLoader();
     loader().fail(msg);
+    syncPostTools();
+  }
+
+  async function startPrintFix() {
+    if (!canRunPrintFix() || S.busy) return;
+
+    S.busy = true;
+    S.startedAt = Date.now();
+    S.lastPct = 80;
+    S.stage = 'print-analyze';
+    lockUI(true);
+    lockViewer(false);
+    showLoader();
+    setStatus('running', '印刷修正');
+    loader().reset();
+    loader().setStage('print-analyze', 2);
+    loader().setMessage('印刷修正を開始しています…');
+    startTimer();
+
+    try {
+      const res = await fetch(
+        `/api/meshy/jobs/${encodeURIComponent(S.jobId)}/print-fix`,
+        { method: 'POST', credentials: 'include', headers: { Accept: 'application/json' } }
+      );
+      const ct = res.headers.get('content-type') || '';
+      const data = ct.includes('application/json') ? await res.json() : {};
+      if (!res.ok) {
+        throw new Error(data.error || data.message || `HTTP ${res.status}`);
+      }
+      if (data.status === 'succeeded') {
+        if (!data.glbUrl) throw new Error('glbUrl がレスポンスに含まれていません');
+        return present({
+          glbUrl: data.glbUrl,
+          previewGlbUrl: data.previewGlbUrl,
+          thumbnailUrl: data.thumbnailUrl,
+        });
+      }
+      if (data.status === 'failed') {
+        return fail(data.error || '印刷修正に失敗しました');
+      }
+      const stage = stageOf(data);
+      let pct = Number(data.progress) || 3;
+      if (stage !== 'image-to-3d' && stage !== 'single') pct = Math.max(80, S.lastPct);
+      S.lastPct = pct;
+      loader().setStage(stage, pct);
+      if (data.message) loader().setMessage(data.message);
+      S.pollTimer = setTimeout(poll, 1200);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      fail(`印刷修正を開始できませんでした（${msg}）`);
+    }
   }
 
   /* ── simulate (バックエンド無しのプレビュー用) ── */
@@ -501,10 +570,11 @@
       lockViewer(true);
       renderStats(info, null);
       setStatus('idle', 'サンプル');
-      S.result = { glbUrl: DEMO_GLB };
+      S.result = { glbUrl: DEMO_GLB, demo: true };
       setDownload(DEMO_GLB, 'demo-model.glb');
       el.regen.disabled = false;
       el.srcThumb.hidden = true;
+      syncPostTools();
       toast('サンプルモデルを読み込みました');
     } catch (err) {
       el.empty.hidden = false;
@@ -518,6 +588,11 @@
     if (S.busy) return;
     el.form.scrollIntoView({ block: 'start', behavior: 'smooth' });
     if (S.file) el.submit.focus();
+  });
+
+  el.printFixTool?.addEventListener('click', () => { startPrintFix(); });
+  $$('[data-post-tool].is-soon').forEach((btn) => {
+    btn.addEventListener('click', () => toast('このツールは準備中です'));
   });
 
   /* ── boot ── */
@@ -541,4 +616,5 @@
   lockUI(false);
   lockViewer(false);
   updateCount();
+  syncPostTools();
 })();

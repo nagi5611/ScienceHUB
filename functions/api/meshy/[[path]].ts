@@ -20,6 +20,7 @@ import {
 } from "../../lib/meshy/input-image";
 import { getMeshyJob, insertMeshyJob } from "../../lib/meshy/jobs";
 import { advanceMeshyJob } from "../../lib/meshy/runner";
+import { startJobPrintFix } from "../../lib/meshy/print-fix";
 import { streamMeshyJobGlb } from "../../lib/meshy/glb-proxy";
 
 function meshyPathSegments(path: string | string[] | undefined): string[] {
@@ -51,11 +52,43 @@ async function requireMeshyAccess(
   return { userId: auth.id };
 }
 
+async function handlePrintFix(
+  context: Parameters<PagesFunction<Env>>[0],
+  jobId: string,
+  access: { userId: string }
+): Promise<Response> {
+  let apiKey: string;
+  try {
+    apiKey = meshyApiKey(context.env);
+  } catch (e) {
+    return jsonError(e instanceof Error ? e.message : "設定エラー", 503);
+  }
+
+  const db = getDb(context.env);
+  const row = await getMeshyJob(db, jobId, access.userId);
+  if (!row) {
+    return jsonError("ジョブが見つかりません", 404);
+  }
+
+  try {
+    const working = await startJobPrintFix(db, apiKey, row);
+    const body = await advanceMeshyJob(db, apiKey, working);
+    return Response.json(body);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : "印刷修正の開始に失敗しました";
+    const status = /のみ|保存されていません/.test(msg) ? 400 : 502;
+    return jsonError(msg, status);
+  }
+}
+
 export const onRequestPost: PagesFunction<Env> = async (context) => {
   const access = await requireMeshyAccess(context.request, context.env);
   if (access instanceof Response) return access;
 
   const segments = meshyPathSegments(context.params.path);
+  if (segments[0] === "jobs" && segments[1] && segments[2] === "print-fix") {
+    return handlePrintFix(context, segments[1], access);
+  }
   if (segments.join("/") !== "generate") {
     return jsonError("Not found", 404);
   }

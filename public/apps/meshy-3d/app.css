@@ -230,6 +230,30 @@ input:disabled,textarea:disabled{background:var(--color-surface-muted);color:var
 .stat b u{text-decoration:none;font-size:11px;font-weight:500;color:var(--color-text-muted);margin-left:2px}
 .v-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;flex-shrink:0}
 
+/* ── post-generation tools（モードカードと同系 DS） ───── */
+.post-tools-panel{padding:0;overflow:hidden}
+.post-tools-h{padding:14px 18px 10px;border-bottom:1px solid var(--color-border)}
+.post-tools-h h2{font-size:14px;font-weight:700;color:var(--color-heading);letter-spacing:-.01em;margin:0 0 4px}
+.post-tools-sub{font-size:12.5px;color:var(--color-text-muted);line-height:1.65;margin:0}
+.post-tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:14px 18px 18px}
+.post-tool{position:relative;display:flex;gap:10px;align-items:flex-start;width:100%;text-align:left;padding:11px 12px;border:1.5px solid var(--color-border);border-radius:var(--radius-md);background:var(--color-surface);cursor:pointer;transition:border-color .15s,background .15s,box-shadow .15s}
+.post-tool:hover:not(:disabled){border-color:var(--color-border-strong)}
+.post-tool:focus-visible{outline:2px solid var(--color-primary);outline-offset:2px}
+.post-tool:not(:disabled):active{border-color:var(--color-primary)}
+.post-tool:disabled{cursor:not-allowed;opacity:.72}
+.post-tool:not(:disabled){border-color:var(--color-border);background:var(--color-surface)}
+.post-tool:not(:disabled):hover{border-color:var(--color-primary-line);background:var(--color-warn-bg)}
+.post-tool-ic{flex-shrink:0;width:36px;height:36px;border-radius:var(--radius-sm);display:grid;place-items:center;font-size:11px;font-weight:800;letter-spacing:.02em;color:var(--color-text-muted);background:var(--color-surface-muted);border:1px solid var(--color-border);margin-top:1px}
+.post-tool-ic-acc{color:var(--color-primary-dark);background:var(--color-primary-soft);border-color:var(--color-primary-line)}
+.post-tool-b{flex:1;min-width:0}
+.post-tool-b b{display:block;font-size:13.5px;font-weight:700;color:var(--color-heading);line-height:1.45}
+.post-tool-b small{display:block;font-size:11.5px;color:var(--color-text-muted);line-height:1.55;margin-top:2px}
+.post-tool-tag{align-self:flex-start;font-size:10.5px;font-weight:600;color:var(--color-text-muted);background:var(--color-surface-muted);border:1px solid var(--color-border);border-radius:var(--radius-xs);padding:0 5px;line-height:1.7;white-space:nowrap;flex-shrink:0}
+.post-tool.is-soon .post-tool-ic{opacity:.85}
+@media (max-width:720px){
+  .post-tools{grid-template-columns:1fr}
+}
+
 /* ── pipeline ─────────────────────────────────────────── */
 .pipe-rail{position:absolute;left:10px;top:14px;bottom:14px;width:2px;background:var(--color-track);border-radius:2px;overflow:hidden}
 .pipe-rail i{display:block;width:100%;background:var(--color-primary);border-radius:2px;transition:height .5s var(--ease-out)}

@@ -262,6 +262,46 @@
         </div>
       </section>
 
+      <section class="card post-tools-panel" id="postToolsPanel" hidden aria-label="生成後のツール">
+        <div class="post-tools-h">
+          <h2>生成後のツール</h2>
+          <p class="post-tools-sub">モデルができたあとに、別の処理をかけられます。</p>
+        </div>
+        <div class="post-tools" role="list">
+          <button type="button" class="post-tool is-soon" role="listitem" data-post-tool="uv-unwrap" disabled aria-disabled="true">
+            <span class="post-tool-ic" aria-hidden="true">UV</span>
+            <span class="post-tool-b">
+              <b>UVアンラップ</b>
+              <small>テクスチャ用に UV を整えます。</small>
+            </span>
+            <span class="post-tool-tag">準備中</span>
+          </button>
+          <button type="button" class="post-tool is-soon" role="listitem" data-post-tool="retexture" disabled aria-disabled="true">
+            <span class="post-tool-ic" aria-hidden="true">Tx</span>
+            <span class="post-tool-b">
+              <b>AIテクスチャ</b>
+              <small>指示や画像から質感を再生成します。</small>
+            </span>
+            <span class="post-tool-tag">準備中</span>
+          </button>
+          <button type="button" class="post-tool is-soon" role="listitem" data-post-tool="model-edit" disabled aria-disabled="true">
+            <span class="post-tool-ic" aria-hidden="true">形</span>
+            <span class="post-tool-b">
+              <b>形状編集</b>
+              <small>テキストで形を微調整します。</small>
+            </span>
+            <span class="post-tool-tag">準備中</span>
+          </button>
+          <button type="button" class="post-tool" role="listitem" data-post-tool="print-fix" disabled aria-disabled="true">
+            <span class="post-tool-ic post-tool-ic-acc" aria-hidden="true">印</span>
+            <span class="post-tool-b">
+              <b>印刷修正</b>
+              <small>3Dプリント向けに解析し、メッシュを修復します。</small>
+            </span>
+          </button>
+        </div>
+      </section>
+
     </div>
   </div>
 </main>

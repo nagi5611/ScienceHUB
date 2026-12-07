@@ -15,6 +15,8 @@ export interface MeshyJobPayload {
   runPrintPipeline: boolean;
   /** 入力画像の R2 キー（任意・デバッグ用） */
   inputR2Key?: string;
+  /** 最後に成功した Meshy タスク（生成後の印刷修正などに使用） */
+  lastMeshyTaskId?: string;
 }
 
 export interface MeshyJobRow {
@@ -91,12 +93,19 @@ export async function updateMeshyJob(
     glb_url?: string | null;
     thumbnail_url?: string | null;
     error?: string | null;
+    payload?: MeshyJobPayload;
   }
 ): Promise<void> {
   const fields: string[] = ["updated_at = ?"];
   const values: unknown[] = [Math.floor(Date.now() / 1000)];
 
+  if (patch.payload !== undefined) {
+    fields.push("payload_json = ?");
+    values.push(JSON.stringify(patch.payload));
+  }
+
   for (const [key, val] of Object.entries(patch)) {
+    if (key === "payload") continue;
     if (val !== undefined) {
       fields.push(`${key} = ?`);
       values.push(val);
