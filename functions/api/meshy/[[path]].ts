@@ -22,11 +22,15 @@ import {
   getMeshyJob,
   insertMeshyJob,
   jobHistoryToJson,
+  jobToJson,
   listMeshyJobsForUser,
+  updateMeshyJob,
 } from "../../lib/meshy/jobs";
+import { deleteMeshyJobForUser } from "../../lib/meshy/job-delete";
 import { runMeshyJobUntilSettled } from "../../lib/meshy/background";
-import { jobToJson } from "../../lib/meshy/jobs";
 import { startJobPrintFix } from "../../lib/meshy/print-fix";
+
+const MAX_JOB_TITLE_LEN = 48;
 import { generateMeshyJobTitle } from "../../lib/meshy/title-generate";
 import { streamMeshyJobGlb } from "../../lib/meshy/glb-proxy";
 
@@ -303,4 +307,81 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
   }
 
   return Response.json(jobToJson(row));
+};
+
+export const onRequestPatch: PagesFunction<Env> = async (context) => {
+  const access = await requireMeshyAccess(context.request, context.env);
+  if (access instanceof Response) return access;
+
+  const segments = meshyPathSegments(context.params.path);
+  if (segments[0] !== "jobs" || !segments[1] || segments[2]) {
+    return jsonError("Not found", 404);
+  }
+  const jobId = segments[1];
+
+  let body: { title?: unknown; pinned?: unknown };
+  try {
+    body = (await context.request.json()) as { title?: unknown; pinned?: unknown };
+  } catch {
+    return jsonError("JSON が必要です", 400);
+  }
+
+  const db = getDb(context.env);
+  const row = await getMeshyJob(db, jobId, access.userId);
+  if (!row) {
+    return jsonError("ジョブが見つかりません", 404);
+  }
+
+  const patch: Parameters<typeof updateMeshyJob>[2] = {};
+  if (body.title !== undefined) {
+    if (typeof body.title !== "string") {
+      return jsonError("title は文字列で指定してください", 400);
+    }
+    const title = body.title.trim().replace(/\s+/g, " ");
+    if (!title) return jsonError("タイトルを空にはできません", 400);
+    if (title.length > MAX_JOB_TITLE_LEN) {
+      return jsonError(`タイトルは ${MAX_JOB_TITLE_LEN} 文字以内にしてください`, 400);
+    }
+    patch.title = title;
+  }
+  if (body.pinned !== undefined) {
+    if (typeof body.pinned !== "boolean") {
+      return jsonError("pinned は true/false で指定してください", 400);
+    }
+    patch.pinned_at = body.pinned ? Math.floor(Date.now() / 1000) : null;
+  }
+
+  if (body.title === undefined && body.pinned === undefined) {
+    return jsonError("更新する項目がありません", 400);
+  }
+
+  await updateMeshyJob(db, jobId, patch);
+  const updated = await getMeshyJob(db, jobId, access.userId);
+  if (!updated) {
+    return jsonError("ジョブが見つかりません", 404);
+  }
+  return Response.json(jobHistoryToJson(updated));
+};
+
+export const onRequestDelete: PagesFunction<Env> = async (context) => {
+  const access = await requireMeshyAccess(context.request, context.env);
+  if (access instanceof Response) return access;
+
+  const segments = meshyPathSegments(context.params.path);
+  if (segments[0] !== "jobs" || !segments[1] || segments[2]) {
+    return jsonError("Not found", 404);
+  }
+  const jobId = segments[1];
+
+  const db = getDb(context.env);
+  const deleted = await deleteMeshyJobForUser(
+    context.env,
+    db,
+    jobId,
+    access.userId
+  );
+  if (!deleted) {
+    return jsonError("ジョブが見つかりません", 404);
+  }
+  return Response.json({ ok: true, jobId });
 };
