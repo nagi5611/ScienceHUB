@@ -37,6 +37,7 @@ export interface MeshyJobRow {
   chat_log_id: string | null;
   output_r2_key: string | null;
   title_generated_at: number | null;
+  pinned_at: number | null;
   created_at: number;
   updated_at: number;
 }
@@ -96,7 +97,9 @@ export async function listMeshyJobsForUser(
   const cap = Math.min(Math.max(limit, 1), 48);
   const { results } = await db
     .prepare(
-      `SELECT * FROM meshy_jobs WHERE user_id = ? ORDER BY created_at DESC LIMIT ?`
+      `SELECT * FROM meshy_jobs WHERE user_id = ?
+       ORDER BY (pinned_at IS NULL) ASC, pinned_at DESC, created_at DESC
+       LIMIT ?`
     )
     .bind(userId, cap)
     .all<MeshyJobRow>();
@@ -120,6 +123,7 @@ export async function updateMeshyJob(
     chat_log_id?: string | null;
     output_r2_key?: string | null;
     title_generated_at?: number | null;
+    pinned_at?: number | null;
   }
 ): Promise<void> {
   const fields: string[] = ["updated_at = ?"];
@@ -171,6 +175,7 @@ export function jobHistoryToJson(row: MeshyJobRow) {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     titleGeneratedAt: row.title_generated_at ?? null,
+    pinnedAt: row.pinned_at ?? null,
   };
 }
 

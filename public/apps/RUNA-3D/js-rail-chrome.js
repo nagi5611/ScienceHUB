@@ -67,6 +67,7 @@
   el.backdrop?.addEventListener('click', closeDrawer);
 
   el.newBtn?.addEventListener('click', () => {
+    document.dispatchEvent(new CustomEvent('runa3d:new-generation'));
     document.getElementById('setupForm')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
     if (window.innerWidth <= 1180) closeDrawer();
   });

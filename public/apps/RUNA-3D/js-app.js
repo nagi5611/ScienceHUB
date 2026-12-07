@@ -288,6 +288,26 @@
     return result.previewGlbUrl || result.glbUrl;
   }
 
+  /** 新しい生成へ移るときプレビュー上のモデルを消す */
+  function clearPreviewWorkspace() {
+    if (S.busy) return;
+    window.ModelViewer?.clear();
+    S.result = null;
+    S.jobId = null;
+    rememberJobId(null);
+    window.Runa3dHistory?.setActive?.(null);
+    el.empty.hidden = false;
+    el.srcThumb.hidden = true;
+    el.regen.disabled = true;
+    lockViewer(false);
+    renderStats(null, null);
+    el.download.setAttribute('aria-disabled', 'true');
+    el.download.classList.add('is-disabled');
+    el.download.removeAttribute('href');
+    if (!el.genLayer.hidden && !S.busy) hideLoader(true);
+    syncPostTools();
+  }
+
   el.shadeSeg.addEventListener('click', (e) => {
     const b = e.target.closest('button[data-shade]');
     if (!b || b.disabled) return;
@@ -620,7 +640,7 @@
     if (S.busy) return;
     if (!S.file) { el.drop.focus(); return toast('画像を1枚選んでください'); }
 
-    S.result = null;
+    clearPreviewWorkspace();
     S.stage = S.mode === 'print' && el.pipelineChk.checked ? 'image-to-3d' : 'single';
     S.lastPct = 0;
     S.simulate = false;
@@ -700,6 +720,13 @@
   syncPostTools();
   document.addEventListener('runa3d:open-job', (e) => {
     void openJobFromHistory(e.detail?.jobId);
+  });
+  document.addEventListener('runa3d:new-generation', () => {
+    clearPreviewWorkspace();
+  });
+  document.addEventListener('runa3d:job-deleted', (e) => {
+    const id = e.detail?.jobId;
+    if (id && S.jobId === id) clearPreviewWorkspace();
   });
 
   resumeActiveJob();

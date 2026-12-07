@@ -21,6 +21,13 @@
   let query = '';
   let activeId = null;
   let pollTimer = null;
+  let ctxJobId = null;
+
+  const ctxMenu = document.createElement('div');
+  ctxMenu.className = 'rail-ctx';
+  ctxMenu.hidden = true;
+  ctxMenu.setAttribute('role', 'menu');
+  document.body.appendChild(ctxMenu);
 
   function pad(n) {
     return String(n).padStart(2, '0');
@@ -40,6 +47,10 @@
     if (diff === 0) return '今日';
     if (diff === 1) return '昨日';
     return `${d.getMonth() + 1}月${d.getDate()}日`;
+  }
+
+  function jobById(id) {
+    return jobs.find((j) => j.jobId === id) || null;
   }
 
   function matchesFilter(job) {
@@ -89,6 +100,28 @@
     return escapeHtml(s).replace(/'/g, '&#39;');
   }
 
+  function itemHtml(job) {
+    const on = job.jobId === activeId ? ' on' : '';
+    const pin = job.pinnedAt ? '<span class="h-pin" title="固定済み" aria-hidden="true">★</span>' : '';
+    const meta = job.status === 'running'
+      ? `<span>${job.progress || 0}%</span>`
+      : `<span>${escapeHtml(MODE_TAG[job.mode] || job.mode || '')}</span>`;
+    return `<button type="button" class="hitem${on}" role="listitem" data-job-id="${escapeAttr(job.jobId)}">
+      ${thumbHtml(job)}
+      <span class="h-body"><span class="h-name">${pin}${escapeHtml(titleOf(job))}</span>
+      <span class="h-meta">${meta}</span></span>
+      <span class="h-state">${stateDot(job)}<span class="h-time">${clockTime(job.createdAt)}</span></span>
+    </button>`;
+  }
+
+  function renderGroup(label, items) {
+    if (!items.length) return '';
+    let html = `<div class="hgroup"><div class="hgroup-h"><span>${escapeHtml(label)}</span><span>${items.length}件</span></div>`;
+    for (const job of items) html += itemHtml(job);
+    html += '</div>';
+    return html;
+  }
+
   function render() {
     const visible = jobs.filter((j) => matchesFilter(j) && matchesQuery(j));
 
@@ -101,31 +134,22 @@
       return;
     }
 
+    const pinned = visible.filter((j) => j.pinnedAt);
+    const rest = visible.filter((j) => !j.pinnedAt);
+
     const groups = new Map();
-    for (const job of visible) {
+    for (const job of rest) {
       const key = groupLabel(job.createdAt);
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(job);
     }
 
     const parts = [];
+    parts.push(renderGroup('固定', pinned));
     for (const [label, items] of groups) {
-      parts.push(`<div class="hgroup"><div class="hgroup-h"><span>${escapeHtml(label)}</span><span>${items.length}件</span></div>`);
-      for (const job of items) {
-        const on = job.jobId === activeId ? ' on' : '';
-        const meta = job.status === 'running'
-          ? `<span>${job.progress || 0}%</span>`
-          : `<span>${escapeHtml(MODE_TAG[job.mode] || job.mode || '')}</span>`;
-        parts.push(`<button type="button" class="hitem${on}" role="listitem" data-job-id="${escapeAttr(job.jobId)}">
-          ${thumbHtml(job)}
-          <span class="h-body"><span class="h-name">${escapeHtml(titleOf(job))}</span>
-          <span class="h-meta">${meta}</span></span>
-          <span class="h-state">${stateDot(job)}<span class="h-time">${clockTime(job.createdAt)}</span></span>
-        </button>`);
-      }
-      parts.push('</div>');
+      parts.push(renderGroup(label, items));
     }
-    el.list.innerHTML = parts.join('');
+    el.list.innerHTML = parts.filter(Boolean).join('');
   }
 
   function schedulePoll() {
@@ -157,6 +181,111 @@
     render();
   }
 
+  async function patchJob(jobId, body) {
+    const res = await fetch(`/api/meshy/jobs/${encodeURIComponent(jobId)}`, {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = res.headers.get('content-type')?.includes('json') ? await res.json() : {};
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  }
+
+  async function deleteJob(jobId) {
+    const res = await fetch(`/api/meshy/jobs/${encodeURIComponent(jobId)}`, {
+      method: 'DELETE',
+      credentials: 'include',
+      headers: { Accept: 'application/json' },
+    });
+    const data = res.headers.get('content-type')?.includes('json') ? await res.json() : {};
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  }
+
+  function hideContextMenu() {
+    ctxMenu.hidden = true;
+    ctxJobId = null;
+  }
+
+  function showContextMenu(jobId, x, y) {
+    const job = jobById(jobId);
+    if (!job) return;
+    ctxJobId = jobId;
+    const pinned = Boolean(job.pinnedAt);
+    ctxMenu.innerHTML = `
+      <button type="button" role="menuitem" data-act="rename">名前を変更…</button>
+      <button type="button" role="menuitem" data-act="pin">${pinned ? '固定を解除' : 'お気に入りに固定'}</button>
+      <button type="button" role="menuitem" data-act="delete" class="danger">削除…</button>`;
+    ctxMenu.hidden = false;
+    const rect = { w: 200, h: 120 };
+    const left = Math.min(x, window.innerWidth - rect.w - 8);
+    const top = Math.min(y, window.innerHeight - rect.h - 8);
+    ctxMenu.style.left = `${Math.max(8, left)}px`;
+    ctxMenu.style.top = `${Math.max(8, top)}px`;
+  }
+
+  async function handleRename(jobId) {
+    const job = jobById(jobId);
+    if (!job) return;
+    const next = window.prompt('履歴の名前', titleOf(job));
+    if (next === null) return;
+    const title = next.trim();
+    if (!title) return;
+    try {
+      await patchJob(jobId, { title });
+      await refresh();
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : '名前の変更に失敗しました');
+    }
+  }
+
+  async function handlePin(jobId) {
+    const job = jobById(jobId);
+    if (!job) return;
+    try {
+      await patchJob(jobId, { pinned: !job.pinnedAt });
+      await refresh();
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : '固定の更新に失敗しました');
+    }
+  }
+
+  async function handleDelete(jobId) {
+    const job = jobById(jobId);
+    if (!job) return;
+    const label = titleOf(job);
+    if (!window.confirm(`「${label}」を履歴から削除しますか？\n（元に戻せません）`)) return;
+    try {
+      await deleteJob(jobId);
+      if (activeId === jobId) {
+        document.dispatchEvent(new CustomEvent('runa3d:job-deleted', { detail: { jobId } }));
+        setActive(null);
+      }
+      await refresh();
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : '削除に失敗しました');
+    }
+  }
+
+  ctxMenu.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-act]');
+    if (!btn || !ctxJobId) return;
+    const act = btn.getAttribute('data-act');
+    const id = ctxJobId;
+    hideContextMenu();
+    if (act === 'rename') void handleRename(id);
+    else if (act === 'pin') void handlePin(id);
+    else if (act === 'delete') void handleDelete(id);
+  });
+
+  document.addEventListener('click', () => hideContextMenu());
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') hideContextMenu();
+  });
+  window.addEventListener('scroll', () => hideContextMenu(), true);
+
   el.list.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-job-id]');
     if (!btn) return;
@@ -164,6 +293,15 @@
     if (!jobId) return;
     setActive(jobId);
     document.dispatchEvent(new CustomEvent('runa3d:open-job', { detail: { jobId } }));
+  });
+
+  el.list.addEventListener('contextmenu', (e) => {
+    const btn = e.target.closest('[data-job-id]');
+    if (!btn) return;
+    e.preventDefault();
+    const jobId = btn.getAttribute('data-job-id');
+    if (!jobId) return;
+    showContextMenu(jobId, e.clientX, e.clientY);
   });
 
   el.search?.addEventListener('input', () => {
