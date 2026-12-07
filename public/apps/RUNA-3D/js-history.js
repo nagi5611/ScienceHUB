@@ -22,6 +22,8 @@
   let activeId = null;
   let pollTimer = null;
   let ctxJobId = null;
+  const titleRetry = new Set();
+  const FALLBACK_TITLE_RE = /^生成モデル \d{1,2}\/\d{1,2}$/;
 
   const ctxMenu = document.createElement('div');
   ctxMenu.className = 'rail-ctx';
@@ -152,11 +154,36 @@
     el.list.innerHTML = parts.filter(Boolean).join('');
   }
 
+  function isFallbackTitle(title) {
+    const t = (title || '').trim();
+    return t && FALLBACK_TITLE_RE.test(t);
+  }
+
+  function needsTitleWork(job) {
+    if (job.status === 'running') return true;
+    if (job.status !== 'succeeded') return false;
+    return !job.title?.trim() || isFallbackTitle(job.title);
+  }
+
+  async function retryFallbackTitle(job) {
+    if (!job?.jobId || titleRetry.has(job.jobId)) return;
+    if (!needsTitleWork(job) || job.status !== 'succeeded') return;
+    if (!isFallbackTitle(job.title) && job.title?.trim()) return;
+    titleRetry.add(job.jobId);
+    try {
+      await fetch(`/api/meshy/jobs/${encodeURIComponent(job.jobId)}/generate-title`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { Accept: 'application/json' },
+      });
+    } catch {
+      titleRetry.delete(job.jobId);
+    }
+  }
+
   function schedulePoll() {
     clearTimeout(pollTimer);
-    const pending = jobs.some(
-      (j) => j.status === 'running' || (j.status === 'succeeded' && !j.title?.trim())
-    );
+    const pending = jobs.some((j) => needsTitleWork(j));
     if (pending) pollTimer = setTimeout(() => void refresh(), 2800);
   }
 
@@ -169,6 +196,7 @@
       if (!res.ok) return;
       const data = await res.json();
       jobs = Array.isArray(data.jobs) ? data.jobs : [];
+      for (const job of jobs) void retryFallbackTitle(job);
       render();
       schedulePoll();
     } catch {

@@ -4,8 +4,14 @@
 
 import type { Env } from "../types";
 import { getFiles } from "../r2";
+import { isR2PresignConfigured, presignGetObject } from "../r2-presign";
 import { isRunaLlmAvailable } from "../3dprintmanual-qa/runa-llm";
 import { runaChatCompletion, type ChatMessage } from "../runa/openai";
+import {
+  detectImageMimeFromBytes,
+  type SupportedImageMime,
+} from "../runa/image-bytes";
+import { compressImageToJpeg } from "../runa/image-compress";
 import { toDataUri } from "./client";
 import {
   appendMeshyChatLogMessage,
@@ -15,6 +21,7 @@ import { parsePayload, updateMeshyJob, type MeshyJobRow } from "./jobs";
 
 const TITLE_MODEL = "openai/gpt-6-luna";
 const MAX_TITLE_LEN = 48;
+const TITLE_IMAGE_MAX_EDGE = 768;
 
 function normalizeTitle(raw: string): string {
   let title = raw.trim().replace(/^["'「『]+|["'」』]+$/g, "");
@@ -25,19 +32,16 @@ function normalizeTitle(raw: string): string {
   return title;
 }
 
-function parseTitleFromCompletion(text: string): string | null {
+function extractJsonTitle(text: string): string | null {
   const trimmed = text.trim();
-  if (!trimmed) return null;
-
   try {
     const obj = JSON.parse(trimmed) as { title?: unknown };
     if (typeof obj.title === "string" && obj.title.trim()) {
       return normalizeTitle(obj.title);
     }
   } catch {
-    /* plain text */
+    /* continue */
   }
-
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
   if (fenced?.[1]) {
     try {
@@ -49,23 +53,76 @@ function parseTitleFromCompletion(text: string): string | null {
       /* continue */
     }
   }
+  const start = trimmed.indexOf("{");
+  const end = trimmed.lastIndexOf("}");
+  if (start >= 0 && end > start) {
+    try {
+      const obj = JSON.parse(trimmed.slice(start, end + 1)) as {
+        title?: unknown;
+      };
+      if (typeof obj.title === "string" && obj.title.trim()) {
+        return normalizeTitle(obj.title);
+      }
+    } catch {
+      /* continue */
+    }
+  }
+  return null;
+}
 
-  const firstLine = trimmed.split(/\n/)[0]?.trim();
+function parseTitleFromCompletion(text: string): string | null {
+  const fromJson = extractJsonTitle(text);
+  if (fromJson) return fromJson;
+  const firstLine = text.trim().split(/\n/)[0]?.trim();
   if (firstLine) return normalizeTitle(firstLine);
   return null;
 }
 
-async function loadInputImageDataUri(
+function mimeForCompress(
+  bytes: Uint8Array,
+  contentType: string | undefined
+): SupportedImageMime {
+  const detected = detectImageMimeFromBytes(bytes);
+  if (detected) return detected;
+  if (contentType?.includes("jpeg") || contentType?.includes("jpg")) {
+    return "image/jpeg";
+  }
+  if (contentType?.includes("png")) return "image/png";
+  return "image/jpeg";
+}
+
+/**
+ * Luna vision 用: R2 presigned URL を優先し、なければ圧縮 data URI
+ */
+async function resolveVisionImageForLuna(
   env: Env,
   inputR2Key: string
 ): Promise<string> {
+  if (isR2PresignConfigured(env)) {
+    try {
+      return await presignGetObject(env, inputR2Key, { expiresSec: 1200 });
+    } catch (e) {
+      console.warn("meshy title: presign failed, use compressed data URI", e);
+    }
+  }
+
   const obj = await getFiles(env).get(inputR2Key);
   if (!obj) {
     throw new Error("入力画像が R2 に見つかりません");
   }
-  const mime = obj.httpMetadata?.contentType ?? "image/png";
   const bytes = new Uint8Array(await obj.arrayBuffer());
-  return toDataUri(mime, bytes);
+  const mime = mimeForCompress(bytes, obj.httpMetadata?.contentType);
+  const compressed = await compressImageToJpeg(env, bytes, "meshy-title.jpg", mime, {
+    maxEdge: TITLE_IMAGE_MAX_EDGE,
+    quality: 82,
+  });
+  const final = compressed ?? { bytes, mime };
+  if (final.bytes.length > 2_500_000) {
+    throw new Error(
+      "入力画像が大きすぎてタイトル生成に使えません（image-converter を確認してください）"
+    );
+  }
+  return toDataUri(final.mime, final.bytes);
 }
 
 /**
@@ -88,7 +145,7 @@ export async function generateMeshyJobTitle(
     throw new Error("このジョブに入力画像（R2）が紐づいていません");
   }
 
-  const imageDataUri = await loadInputImageDataUri(env, inputKey);
+  const imageRef = await resolveVisionImageForLuna(env, inputKey);
 
   const messages: ChatMessage[] = [
     {
@@ -101,7 +158,7 @@ export async function generateMeshyJobTitle(
     {
       role: "user",
       content: "この画像から生成した3Dモデルに付ける表示名を考えてください。",
-      images: [imageDataUri],
+      images: [imageRef],
     },
   ];
 
@@ -113,7 +170,9 @@ export async function generateMeshyJobTitle(
     ? parseTitleFromCompletion(completion.content)
     : null;
   if (!title) {
-    throw new Error("タイトルを解析できませんでした");
+    throw new Error(
+      `タイトルを解析できませんでした（model=${TITLE_MODEL}, finish=${completion.finishReason ?? "unknown"}）`
+    );
   }
 
   const chatLog = await ensureMeshyJobChatLog(db, row.id, row.user_id);

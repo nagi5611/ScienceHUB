@@ -489,15 +489,20 @@ async function requestChatCompletionsApi(
   tools: ToolDefinition[],
   callbacks?: CompletionCallbacks
 ): Promise<CompletionResult> {
+  const hasVision = messages.some((m) => m.images?.length);
   const body: Record<string, unknown> = {
     model,
     messages: formatMessagesForChatCompletions(messages),
-    tools,
-    tool_choice: "auto",
     stream: Boolean(callbacks?.onTextDelta),
   };
+  if (tools.length > 0) {
+    body.tools = tools;
+    body.tool_choice = "auto";
+  }
   if (/gpt-5\.6/i.test(model)) {
     body.reasoning_effort = "low";
+  } else if (hasVision && isOpenAiReasoningModel(model)) {
+    body.reasoning_effort = "none";
   }
 
   const response = await fetch(`${resolveBaseUrl(env)}/chat/completions`, {
@@ -592,8 +597,6 @@ async function requestResponsesApi(
   const body: Record<string, unknown> = {
     model,
     input,
-    tools: convertToolsForResponses(tools),
-    tool_choice: "auto",
     reasoning: { effort: "low" },
     max_output_tokens: 4096,
     store: false,
@@ -601,6 +604,10 @@ async function requestResponsesApi(
     parallel_tool_calls: true,
     stream: Boolean(callbacks?.onTextDelta || callbacks?.onReasoningDelta),
   };
+  if (tools.length > 0) {
+    body.tools = convertToolsForResponses(tools);
+    body.tool_choice = "auto";
+  }
   if (instructions) body.instructions = instructions;
 
   const response = await fetch(`${resolveBaseUrl(env)}/responses`, {
@@ -721,6 +728,17 @@ export async function runaChatCompletion(
   options?: RunaCompletionOptions
 ): Promise<CompletionResult> {
   const model = options?.model?.trim() || resolveRunaModel(env);
+  const hasVision = messages.some((m) => m.images?.length);
+  // Vision + テキストのみは Chat Completions（Responses だと本文が空になりやすい）
+  if (hasVision && !tools.length) {
+    return await requestChatCompletionsApi(
+      env,
+      model,
+      messages,
+      [],
+      options
+    );
+  }
   if (usesResponsesApi(model)) {
     return await requestResponsesApi(env, model, messages, tools, options);
   }

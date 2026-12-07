@@ -380,6 +380,13 @@
     if (id) window.Runa3dHistory?.setActive?.(id);
   }
 
+  const FALLBACK_TITLE_RE = /^生成モデル \d{1,2}\/\d{1,2}$/;
+
+  function isFallbackMeshyTitle(title) {
+    const t = (title || '').trim();
+    return t && FALLBACK_TITLE_RE.test(t);
+  }
+
   /** バックグラウンドの Luna タイトル生成のフォールバック */
   async function nudgeTitleGeneration(jobId) {
     if (!jobId) return;
@@ -391,7 +398,7 @@
       });
       if (!res.ok) return;
       const job = await res.json();
-      if (job.title?.trim()) {
+      if (job.title?.trim() && !isFallbackMeshyTitle(job.title)) {
         window.Runa3dHistory?.refresh?.();
         return;
       }
