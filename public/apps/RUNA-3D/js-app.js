@@ -306,7 +306,7 @@
     S.result = null;
     S.jobId = null;
     rememberJobId(null);
-    window.Runa3dHistory?.setActive?.(null);
+    window.Runa3dHistory?.beginDraft?.();
     el.empty.hidden = false;
     el.srcThumb.hidden = true;
     el.regen.disabled = true;
@@ -748,6 +748,8 @@
       if (!data.jobId) throw new Error('jobId が返りませんでした');
       S.jobId = data.jobId;
       rememberJobId(S.jobId);
+      window.Runa3dHistory?.clearDraft?.();
+      window.Runa3dHistory?.setActive?.(S.jobId);
       window.Runa3dHistory?.refresh?.();
       loader().setMessage('サーバーで生成を開始しました…');
       S.pollTimer = setTimeout(poll, 1200);
