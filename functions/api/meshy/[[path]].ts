@@ -18,7 +18,12 @@ import {
   streamMeshyInputImage,
   uploadMeshyInputImage,
 } from "../../lib/meshy/input-image";
-import { getMeshyJob, insertMeshyJob } from "../../lib/meshy/jobs";
+import {
+  getMeshyJob,
+  insertMeshyJob,
+  jobHistoryToJson,
+  listMeshyJobsForUser,
+} from "../../lib/meshy/jobs";
 import { runMeshyJobUntilSettled } from "../../lib/meshy/background";
 import { jobToJson } from "../../lib/meshy/jobs";
 import { startJobPrintFix } from "../../lib/meshy/print-fix";
@@ -270,12 +275,20 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
   const access = await requireMeshyAccess(context.request, context.env);
   if (access instanceof Response) return access;
 
+  const db = getDb(context.env);
+
+  if (segments[0] === "jobs" && segments.length === 1) {
+    const url = new URL(context.request.url);
+    const limitParam = Number(url.searchParams.get("limit"));
+    const limit = Number.isFinite(limitParam) ? limitParam : 24;
+    const rows = await listMeshyJobsForUser(db, access.userId, limit);
+    return Response.json({ jobs: rows.map(jobHistoryToJson) });
+  }
+
   if (segments[0] !== "jobs" || !segments[1]) {
     return jsonError("Not found", 404);
   }
   const jobId = segments[1];
-
-  const db = getDb(context.env);
   const row = await getMeshyJob(db, jobId, access.userId);
   if (!row) {
     return jsonError("ジョブが見つかりません", 404);

@@ -344,6 +344,9 @@
       toast('プレビューを表示しました', '完了');
       setTimeout(() => hideLoader(), 1500);
       syncPostTools();
+      window.Runa3dHistory?.setActive?.(S.jobId);
+      window.Runa3dHistory?.refresh?.();
+      void nudgeTitleGeneration(S.jobId);
     } catch (err) {
       toast('モデルの読み込みに失敗しました。GLBを保存して確認してください。');
       setTimeout(() => hideLoader(), 1500);
@@ -354,6 +357,76 @@
   function rememberJobId(id) {
     if (id) sessionStorage.setItem(JOB_STORAGE_KEY, id);
     else sessionStorage.removeItem(JOB_STORAGE_KEY);
+    if (id) window.Runa3dHistory?.setActive?.(id);
+  }
+
+  /** バックグラウンドの Luna タイトル生成のフォールバック */
+  async function nudgeTitleGeneration(jobId) {
+    if (!jobId) return;
+    await new Promise((r) => setTimeout(r, 1500));
+    try {
+      const res = await fetch(`/api/meshy/jobs/${encodeURIComponent(jobId)}`, {
+        credentials: 'include',
+        headers: { Accept: 'application/json' },
+      });
+      if (!res.ok) return;
+      const job = await res.json();
+      if (job.title?.trim()) {
+        window.Runa3dHistory?.refresh?.();
+        return;
+      }
+      await fetch(`/api/meshy/jobs/${encodeURIComponent(jobId)}/generate-title`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { Accept: 'application/json' },
+      });
+      window.Runa3dHistory?.refresh?.();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /** 履歴から過去ジョブを開く */
+  async function openJobFromHistory(jobId) {
+    if (!jobId || S.busy) return;
+    S.jobId = jobId;
+    rememberJobId(jobId);
+    try {
+      const res = await fetch(`/api/meshy/jobs/${encodeURIComponent(jobId)}`, {
+        credentials: 'include',
+        headers: { Accept: 'application/json' },
+      });
+      if (!res.ok) {
+        toast('履歴を開けませんでした');
+        return;
+      }
+      const job = await res.json();
+      if (job.status === 'running') {
+        S.busy = true;
+        S.startedAt = Date.now();
+        lockUI(true);
+        showLoader();
+        setStatus('running', '生成中');
+        loader().setMessage(job.message || 'サーバーで処理を続けています…');
+        loader().setStage(stageOf(job), Number(job.progress) || 2);
+        S.pollTimer = setTimeout(poll, 800);
+        window.Runa3dHistory?.refresh?.();
+        return;
+      }
+      if (job.status === 'succeeded' && job.glbUrl) {
+        await present({
+          glbUrl: job.glbUrl,
+          previewGlbUrl: job.previewGlbUrl,
+          thumbnailUrl: job.thumbnailUrl,
+        });
+        return;
+      }
+      if (job.status === 'failed') {
+        toast(job.error || 'この生成は失敗しています', '失敗');
+      }
+    } catch {
+      toast('履歴の読み込みに失敗しました');
+    }
   }
 
   /** タブ再開時に進行中／完了ジョブを復帰する */
@@ -596,6 +669,7 @@
       if (!data.jobId) throw new Error('jobId が返りませんでした');
       S.jobId = data.jobId;
       rememberJobId(S.jobId);
+      window.Runa3dHistory?.refresh?.();
       loader().setMessage('サーバーで生成を開始しました…');
       S.pollTimer = setTimeout(poll, 1200);
     } catch (err) {
@@ -624,5 +698,9 @@
   lockViewer(false);
   updateCount();
   syncPostTools();
+  document.addEventListener('runa3d:open-job', (e) => {
+    void openJobFromHistory(e.detail?.jobId);
+  });
+
   resumeActiveJob();
 })();
