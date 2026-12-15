@@ -2,7 +2,8 @@
  * 外部共有フォルダ公開ページ（ログイン不要）
  */
 
-const MULTIPART_THRESHOLD = 30 * 1024 * 1024;
+import { createUploadProgress } from "./upload-progress.js";
+import { uploadExternalShareFiles } from "./upload.js";
 
 function escapeHtml(str) {
   return String(str)
@@ -39,116 +40,8 @@ async function apiJson(path, options = {}) {
   return data;
 }
 
-async function xhrPut(url, body, onProgress) {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open("PUT", url);
-    if (body instanceof Blob && body.type) {
-      xhr.setRequestHeader("Content-Type", body.type);
-    }
-    xhr.upload.addEventListener("progress", (e) => {
-      if (e.lengthComputable && typeof onProgress === "function") {
-        onProgress(e.loaded, e.total);
-      }
-    });
-    xhr.addEventListener("load", () => {
-      if (xhr.status < 200 || xhr.status >= 300) {
-        reject(new Error(`アップロードに失敗しました (${xhr.status})`));
-        return;
-      }
-      resolve({ etag: xhr.getResponseHeader("ETag") });
-    });
-    xhr.addEventListener("error", () => reject(new Error("アップロードに失敗しました")));
-    xhr.send(body);
-  });
-}
-
 function tokenQuery(token) {
   return `token=${encodeURIComponent(token)}`;
-}
-
-async function uploadOneFile(token, file, onProgress) {
-  const init = await apiJson("external-share/upload/init", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      token,
-      filename: file.name,
-      size: file.size,
-    }),
-  });
-
-  const tq = tokenQuery(token);
-  const sessionId = init.sessionId;
-
-  if (init.mode === "simple") {
-    if (init.directUpload) {
-      const { url } = await apiJson(
-        `external-share/upload/url?${tq}&sessionId=${encodeURIComponent(sessionId)}`
-      );
-      await xhrPut(url, file, (loaded, total) => {
-        const percent = total > 0 ? Math.round((loaded / total) * 100) : 0;
-        onProgress?.(percent, file.name);
-      });
-    } else {
-      await xhrPut(
-        `/api/storage/external-share/upload/simple?${tq}&sessionId=${encodeURIComponent(sessionId)}`,
-        file,
-        (loaded, total) => {
-          const percent = total > 0 ? Math.round((loaded / total) * 100) : 0;
-          onProgress?.(percent, file.name);
-        }
-      );
-    }
-    await apiJson(`external-share/upload/complete?${tq}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sessionId }),
-    });
-    return;
-  }
-
-  const { partSize, totalParts, parallel, directUpload } = init;
-  const uploadedParts = [];
-  const queue = Array.from({ length: totalParts }, (_, i) => i + 1);
-
-  async function uploadPart(partNumber) {
-    const start = (partNumber - 1) * partSize;
-    const end = Math.min(start + partSize, file.size);
-    const chunk = file.slice(start, end);
-    if (directUpload) {
-      const { url } = await apiJson(
-        `external-share/upload/part-url?${tq}&sessionId=${encodeURIComponent(sessionId)}&partNumber=${partNumber}`
-      );
-      const { etag } = await xhrPut(url, chunk);
-      if (!etag) throw new Error(`パート ${partNumber} の ETag が取得できませんでした`);
-      uploadedParts.push({ partNumber, etag });
-    } else {
-      const part = await xhrPut(
-        `/api/storage/external-share/upload/part?${tq}&sessionId=${encodeURIComponent(sessionId)}&partNumber=${partNumber}`,
-        chunk
-      );
-      uploadedParts.push(part.partNumber ? part : { partNumber, etag: part.etag });
-    }
-    const done = uploadedParts.length;
-    onProgress?.(Math.round((done / totalParts) * 100), file.name);
-  }
-
-  const workers = Array.from({ length: Math.min(parallel, totalParts) }, async () => {
-    while (queue.length > 0) {
-      const partNumber = queue.shift();
-      if (partNumber === undefined) break;
-      await uploadPart(partNumber);
-    }
-  });
-  await Promise.all(workers);
-  uploadedParts.sort((a, b) => a.partNumber - b.partNumber);
-
-  await apiJson(`external-share/upload/complete?${tq}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ sessionId, parts: uploadedParts }),
-  });
 }
 
 function renderQuota(info) {
@@ -159,6 +52,8 @@ function renderQuota(info) {
       ? Math.min(100, Math.round((info.used_bytes / info.quota_bytes) * 100))
       : 0;
   if (bar) bar.style.width = `${pct}%`;
+  const quotaEl = document.getElementById("ext-share-quota");
+  if (quotaEl) quotaEl.setAttribute("aria-valuenow", String(pct));
   if (label) {
     label.textContent = `使用量 ${formatBytes(info.used_bytes)} / ${formatBytes(info.quota_bytes)}（残り ${formatBytes(info.available_bytes)}）`;
   }
@@ -175,11 +70,13 @@ function renderFileList(token, items) {
     .map(
       (item) => `
     <li class="share-file-item">
-      <div class="share-file-main">
-        <span class="share-file-name">${escapeHtml(item.name)}</span>
-        <span class="share-file-size">${escapeHtml(formatBytes(item.sizeBytes))}</span>
+      <div class="share-file-row">
+        <div class="share-file-info">
+          <span class="share-file-name">${escapeHtml(item.name)}</span>
+          <span class="share-file-size">${escapeHtml(formatBytes(item.sizeBytes))}</span>
+        </div>
+        <a class="share-download-btn" href="/api/storage/external-share/download?token=${encodeURIComponent(token)}&file=${encodeURIComponent(item.name)}">ダウンロード</a>
       </div>
-      <a class="share-btn share-btn--small" href="/api/storage/external-share/download?token=${encodeURIComponent(token)}&file=${encodeURIComponent(item.name)}">ダウンロード</a>
     </li>`
     )
     .join("");
@@ -196,41 +93,86 @@ async function refreshPage(token) {
   return info;
 }
 
-async function handleFiles(token, files) {
-  const statusEl = document.getElementById("ext-share-upload-status");
-  const fileList = [...files];
-  if (fileList.length === 0) return;
+async function handleFiles(token, fileList, uploadProgress) {
+  const files = [...fileList].filter((f) => f && f.size >= 0);
+  if (files.length === 0) return;
 
-  for (const file of fileList) {
-    if (statusEl) {
-      statusEl.hidden = false;
-      statusEl.textContent = `${file.name} をアップロード中…`;
-    }
-    try {
-      if (file.size > MULTIPART_THRESHOLD) {
-        await uploadOneFile(token, file, (percent, name) => {
-          if (statusEl) statusEl.textContent = `${name} ${percent}%`;
-        });
-      } else {
-        await uploadOneFile(token, file, (percent, name) => {
-          if (statusEl) statusEl.textContent = `${name} ${percent}%`;
-        });
-      }
-    } catch (err) {
-      if (statusEl) statusEl.textContent = err.message ?? "アップロードに失敗しました";
-      throw err;
-    }
-  }
+  uploadProgress.start(files);
 
-  if (statusEl) statusEl.textContent = "アップロードが完了しました";
+  let hadError = false;
+  await uploadExternalShareFiles(token, files, {
+    onBatchStart: (batch) => uploadProgress.setBatch(batch),
+    onFileStart: (file, init) => uploadProgress.fileStarted(file, init),
+    onFileProgress: (file, detail) => uploadProgress.fileProgress(file, detail),
+    onFileComplete: (file, outcome) => {
+      uploadProgress.fileComplete(file, outcome);
+      if (!outcome.ok) hadError = true;
+    },
+  });
+
+  uploadProgress.finish();
   await refreshPage(token);
-  window.setTimeout(() => {
-    if (statusEl) statusEl.hidden = true;
-  }, 2500);
+
+  if (hadError) {
+    throw new Error("一部のファイルのアップロードに失敗しました。「詳細を表示」で確認してください。");
+  }
+}
+
+function wireUploadUi(token, uploadProgress) {
+  const drop = document.getElementById("ext-share-drop");
+  const input = document.getElementById("ext-share-file-input");
+  const pickBtn = document.getElementById("ext-share-pick-btn");
+
+  const onFiles = (files) => {
+    handleFiles(token, files, uploadProgress).catch((err) => {
+      window.alert(err.message ?? "アップロードに失敗しました");
+    });
+  };
+
+  pickBtn?.addEventListener("click", () => input?.click());
+  drop?.addEventListener("click", (e) => {
+    if (e.target === pickBtn || pickBtn?.contains(e.target)) return;
+    if (e.target.closest("a")) return;
+    input?.click();
+  });
+  drop?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      input?.click();
+    }
+  });
+
+  drop?.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    drop.classList.add("is-dragover");
+  });
+  drop?.addEventListener("dragleave", (e) => {
+    if (e.relatedTarget && drop.contains(e.relatedTarget)) return;
+    drop.classList.remove("is-dragover");
+  });
+  drop?.addEventListener("drop", (e) => {
+    e.preventDefault();
+    drop.classList.remove("is-dragover");
+    onFiles(e.dataTransfer?.files ?? []);
+  });
+
+  input?.addEventListener("change", () => {
+    onFiles(input.files ?? []);
+    input.value = "";
+  });
+
+  window.addEventListener("dragover", (e) => e.preventDefault());
+  window.addEventListener("drop", (e) => {
+    if (!drop?.contains(e.target)) {
+      e.preventDefault();
+    }
+  });
 }
 
 async function main() {
   const token = getToken();
+  const uploadProgress = createUploadProgress();
+
   if (!token) {
     setVisible("ext-share-loading", false);
     setVisible("ext-share-error", true);
@@ -251,30 +193,7 @@ async function main() {
     return;
   }
 
-  const drop = document.getElementById("ext-share-drop");
-  const input = document.getElementById("ext-share-file-input");
-
-  drop?.addEventListener("dragover", (e) => {
-    e.preventDefault();
-    drop.classList.add("is-dragover");
-  });
-  drop?.addEventListener("dragleave", () => drop.classList.remove("is-dragover"));
-  drop?.addEventListener("drop", (e) => {
-    e.preventDefault();
-    drop.classList.remove("is-dragover");
-    handleFiles(token, e.dataTransfer?.files ?? []).catch((err) => {
-      const statusEl = document.getElementById("ext-share-upload-status");
-      if (statusEl) statusEl.textContent = err.message ?? "アップロードに失敗しました";
-    });
-  });
-
-  input?.addEventListener("change", () => {
-    handleFiles(token, input.files ?? []).catch((err) => {
-      const statusEl = document.getElementById("ext-share-upload-status");
-      if (statusEl) statusEl.textContent = err.message ?? "アップロードに失敗しました";
-    });
-    input.value = "";
-  });
+  wireUploadUi(token, uploadProgress);
 }
 
 main();
