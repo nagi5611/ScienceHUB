@@ -36,6 +36,7 @@ import { toR2Key } from "../../lib/storage/keys";
 import { isR2PresignConfigured } from "../../lib/r2-presign";
 import {
   deleteWithAuth,
+  duplicateFileWithAuth,
   mkdirWithAuth,
   moveItemsWithAuth,
   renameWithAuth,
@@ -1074,6 +1075,23 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         return Response.json(result);
       } catch (error) {
         const message = error instanceof Error ? error.message : "リネームに失敗しました";
+        return jsonError(message, 400);
+      }
+    }
+
+    if (route === "duplicate" && method === "POST") {
+      const writeAccess = await requireStorageAccess(request, env, "write", storageAuthCtx);
+      if (writeAccess instanceof Response) return writeAccess;
+
+      const body = await request.json<{ path?: string }>();
+      const path = body.path?.trim() ?? "";
+      if (!path) return jsonError("path が必要です", 400);
+
+      try {
+        const result = await duplicateFileWithAuth(env, db, auth, path);
+        return Response.json(result, { status: 201 });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "複製に失敗しました";
         return jsonError(message, 400);
       }
     }

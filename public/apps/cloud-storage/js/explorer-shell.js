@@ -343,7 +343,20 @@ function escapeHtml(s) {
 }
 
 /**
- * @param {{ name?: string; sub?: string; empty?: string; actionsHtml?: string }} payload
+ * @param {{ empty?: string; multi?: { count: number; totalSizeLabel?: string } } | {
+ *   heroHtml: string;
+ *   name: string;
+ *   typeLabel: string;
+ *   sizeLabel: string;
+ *   updatedLabel: string;
+ *   updatedBy: string;
+ *   locationLabel: string;
+ *   primaryLabel: string;
+ *   primaryIcon: string;
+ *   showShareLink?: boolean;
+ *   showDownload?: boolean;
+ *   showExternalShare?: boolean;
+ * }} payload
  */
 export function updateDetailsPane(payload) {
   const pane = document.getElementById("cs-details");
@@ -356,12 +369,56 @@ export function updateDetailsPane(payload) {
     return;
   }
 
+  if (payload.multi) {
+    pane.hidden = false;
+    const totalLine = payload.multi.totalSizeLabel
+      ? `<span>合計 ${escapeHtml(payload.multi.totalSizeLabel)}</span>`
+      : "";
+    body.innerHTML = `<div class="cs-details-empty">${iconHtml("info")}<span>${payload.multi.count} 件を選択中</span>${totalLine}</div>`;
+    return;
+  }
+
   pane.hidden = false;
+  const shareBtn = payload.showShareLink
+    ? `<button type="button" class="cs-details-btn" data-details-action="share">${iconHtml("share", "hub-icon hub-icon--sm")}共有リンクを作成</button>`
+    : "";
+  const downloadBtn = payload.showDownload
+    ? `<button type="button" class="cs-details-btn" data-details-action="download">${iconHtml("download", "hub-icon hub-icon--sm")}ダウンロード</button>`
+    : "";
+  const externalBtn = payload.showExternalShare
+    ? `<button type="button" class="cs-details-btn" data-details-action="external-share">${iconHtml("globe", "hub-icon hub-icon--sm")}外部共有フォルダ</button>`
+    : "";
+
   body.innerHTML = `
-    <p class="cs-details-name">${escapeHtml(payload.name ?? "")}</p>
-    ${payload.sub ? `<p class="cs-details-sub">${escapeHtml(payload.sub)}</p>` : ""}
-    ${payload.actionsHtml ?? ""}
+    <div class="cs-details-hero">${payload.heroHtml}</div>
+    <p class="cs-details-name">${escapeHtml(payload.name)}</p>
+    <p class="cs-details-sub">${escapeHtml(payload.typeLabel)}</p>
+    <dl class="cs-dl">
+      <dt>サイズ</dt>
+      <dd>${escapeHtml(payload.sizeLabel)}</dd>
+      <dt>更新日時</dt>
+      <dd>${escapeHtml(payload.updatedLabel)}</dd>
+      <dt>更新者</dt>
+      <dd>${escapeHtml(payload.updatedBy)}</dd>
+      <dt>場所</dt>
+      <dd>${escapeHtml(payload.locationLabel)}</dd>
+    </dl>
+    <div class="cs-details-actions">
+      <button type="button" class="cs-details-btn is-primary" data-details-action="primary">${iconHtml(payload.primaryIcon, "hub-icon hub-icon--sm")}${escapeHtml(payload.primaryLabel)}</button>
+      ${shareBtn}
+      ${downloadBtn}
+      ${externalBtn}
+    </div>
   `;
+}
+
+/** 詳細ペイン内ボタンにハンドラを付与 */
+export function bindDetailsPaneActions(handlers) {
+  const body = document.getElementById("cs-details-body");
+  if (!body) return;
+  for (const [action, fn] of Object.entries(handlers)) {
+    body.querySelector(`[data-details-action="${action}"]`)?.addEventListener("click", fn);
+  }
 }
 
 export function setNavButtons({ canBack, canForward, canUp }) {

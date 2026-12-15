@@ -223,10 +223,18 @@
 
   <div class="cs-toast" id="cs-toast" hidden role="status"></div>
 
-  <div id="cs-context-menu" class="cs-context-menu" hidden role="menu" aria-label="ファイルメニュー">
-    <p class="cs-context-menu-title" id="cs-context-menu-title"></p>
-    <div class="cs-context-menu-items" id="cs-context-menu-items"></div>
-  </div>
+  <div id="cs-context-menu" class="cs-ctx" hidden role="menu" aria-label="ファイルメニュー"></div>
+
+  <dialog class="cs-upload-dialog" id="cs-properties-dialog">
+    <header class="cs-upload-dialog-header">
+      <h2 class="cs-upload-dialog-title">プロパティ</h2>
+      <button type="button" class="cs-preview-close" id="cs-properties-dialog-close" aria-label="閉じる">✕</button>
+    </header>
+    <div class="cs-upload-dialog-body" id="cs-properties-dialog-body"></div>
+    <footer class="cs-upload-dialog-footer">
+      <button type="button" class="cs-btn cs-btn-primary" id="cs-properties-dialog-ok">OK</button>
+    </footer>
+  </dialog>
 
   <dialog class="cs-preview-dialog" id="cs-preview-dialog">
     <header class="cs-preview-header">

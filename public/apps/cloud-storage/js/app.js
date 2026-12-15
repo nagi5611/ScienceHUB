@@ -9,6 +9,7 @@ import {
   createShortcutLink,
   fetchDownloadBlob,
   listMyExternalShares,
+  duplicateStorageFile,
   moveStorageItems,
   patchExternalShareQuota,
   revokeExternalShare,
@@ -34,6 +35,7 @@ import { createDeleteProgress } from "./delete-progress.js";
 import { createDownloadProgress } from "./download-progress.js";
 import {
   classifyFile,
+  getFileExtension,
   getSameCategoryPreviewItems,
   isExcalidrawFilename,
   isOfficePreviewableFilename,
@@ -86,9 +88,14 @@ import {
   setNavButtons,
   syncCmdbarMode,
   treeExpandedPaths,
+  bindDetailsPaneActions,
   updateDetailsPane,
   updateStatusBar,
 } from "./explorer-shell.js";
+import {
+  hideExplorerContextMenu,
+  openExplorerContextMenu,
+} from "./explorer-context-menu.js";
 import { iconHtml } from "./hub-icon.js";
 
 let roots = [];
@@ -143,6 +150,10 @@ let pathHistoryIndex = -1;
 let skipPathHistoryPush = false;
 /** @type {Map<string, { token?: string }>} */
 const externalShareByFolderPath = new Map();
+/** @type {{ mode: "cut" | "copy"; items: Array<{ path: string; type: string }> } | null} */
+let storageClipboard = null;
+/** @type {{ items: Array<{ path: string; type: "file" | "folder" }> } | null} */
+let pendingMovePick = null;
 
 const SEARCH_SCOPE_LABELS = {
   folder: "このフォルダ内",
@@ -1245,54 +1256,263 @@ function bindMarqueeSelection() {
 }
 
 function hideContextMenu() {
-  const menu = document.getElementById("cs-context-menu");
-  if (menu) menu.hidden = true;
+  hideExplorerContextMenu();
   contextMenuItem = null;
 }
 
-/** 単一項目のコンテキストメニュー */
+function formatDateShort(ts) {
+  if (!ts) return "—";
+  const d = new Date(ts);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  const h = String(d.getHours()).padStart(2, "0");
+  const min = String(d.getMinutes()).padStart(2, "0");
+  return `${y}/${m}/${day} ${h}:${min}`;
+}
+
+function getItemTypeLabel(item) {
+  if (item.type === "folder") return "フォルダー";
+  const ext = getFileExtension(item.name).toLowerCase();
+  const info = classifyFile(item.name);
+  if (info.kind === "document" && ext === "pdf") return "PDF ドキュメント";
+  if (ext) return `${ext.toUpperCase()} ${info.label}`;
+  return info.label;
+}
+
+function getContextTargetItems(item) {
+  if (item && selectedItems.has(item.path) && selectedItems.size > 1) {
+    return [...selectedItems].map((p) => getItemByPath(p)).filter(Boolean);
+  }
+  return item ? [item] : [];
+}
+
+function getSelectedStorageItems() {
+  return [...selectedItems].map((p) => getItemByPath(p)).filter(Boolean);
+}
+
+function setStorageClipboard(mode, items) {
+  storageClipboard = {
+    mode,
+    items: items.map((i) => ({ path: i.path, type: i.type })),
+  };
+}
+
+async function tryCompleteMovePickToPath(destPath) {
+  if (!pendingMovePick?.items?.length) return false;
+  await handleStorageMoveDrop(pendingMovePick.items, destPath);
+  pendingMovePick = null;
+  if (storageClipboard?.mode === "cut") storageClipboard = null;
+  return true;
+}
+
+function startMovePick(items) {
+  if (!items.length) return;
+  pendingMovePick = { items: items.map((i) => ({ path: i.path, type: i.type })) };
+  showToast("移動先のフォルダーをクリックしてください");
+}
+
+async function duplicateStorageItem(item) {
+  if (item.type !== "file") {
+    showToast("フォルダーの複製はまだできません", true);
+    return;
+  }
+  try {
+    await duplicateStorageFile(item.path);
+    showToast("複製しました");
+    await refreshListing();
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : "複製に失敗しました", true);
+  }
+}
+
+function renderPropertiesDl(item) {
+  const isFolder = item.type === "folder";
+  const name = item.name ?? currentPath.split("/").filter(Boolean).pop() ?? "—";
+  return `<dl class="cs-dl">
+    <dt>名前</dt><dd>${escapeHtml(name)}</dd>
+    <dt>種類</dt><dd>${escapeHtml(getItemTypeLabel(item))}</dd>
+    <dt>場所</dt><dd>${escapeHtml(getCurrentFolderLabel())}</dd>
+    <dt>サイズ</dt><dd>${escapeHtml(isFolder ? "—" : formatBytes(item.sizeBytes))}</dd>
+    <dt>更新日時</dt><dd>${escapeHtml(formatDateShort(item.updatedAt))}</dd>
+    <dt>更新者</dt><dd>${escapeHtml(item.updatedBy ?? "—")}</dd>
+  </dl>`;
+}
+
+function openPropertiesDialog(item) {
+  const dialog = document.getElementById("cs-properties-dialog");
+  const body = document.getElementById("cs-properties-dialog-body");
+  if (!dialog || !body) return;
+  body.innerHTML = renderPropertiesDl(item);
+  dialog.showModal();
+}
+
+function openPropertiesForCurrentFolder() {
+  const parts = currentPath.split("/").filter(Boolean);
+  const name = parts[parts.length - 1] ?? "マイファイル";
+  openPropertiesDialog({
+    type: "folder",
+    name,
+    path: currentPath,
+    updatedAt: null,
+    updatedBy: null,
+    sizeBytes: null,
+  });
+}
+
+function buildDetailsPayload(item) {
+  const isFolder = item.type === "folder";
+  const canPreview = !isFolder && canPreviewFile(item);
+  return {
+    heroHtml: renderFileTypeIcon(item),
+    name: item.name,
+    typeLabel: getItemTypeLabel(item),
+    sizeLabel: isFolder ? "—" : formatBytes(item.sizeBytes),
+    updatedLabel: formatDateShort(item.updatedAt),
+    updatedBy: item.updatedBy ?? "—",
+    locationLabel: getCurrentFolderLabel(),
+    primaryLabel: isFolder ? "開く" : canPreview ? "プレビュー" : "ダウンロード",
+    primaryIcon: isFolder ? "folderOpen" : canPreview ? "eye" : "download",
+    showShareLink: !isFolder,
+    showDownload: !isFolder,
+    showExternalShare: isFolder && canUseExternalSharePaths(),
+  };
+}
+
+function bindSelectedItemDetailsPane(item) {
+  updateDetailsPane(buildDetailsPayload(item));
+  bindDetailsPaneActions({
+    primary: () => {
+      if (item.type === "folder") void openFolderByPath(item.path);
+      else if (canPreviewFile(item)) previewFile(item);
+      else {
+        runStorageDownload(item.path, item.name, item.sizeBytes).catch((err) => {
+          showToast(err.message, true);
+        });
+      }
+    },
+    share: () => openShareDialog([item]),
+    download: () => {
+      runStorageDownload(item.path, item.name, item.sizeBytes).catch((err) => {
+        showToast(err.message, true);
+      });
+    },
+    "external-share": () => {
+      openExternalShareDialog({ path: item.path, existingFolder: true }).catch((err) =>
+        showToast(err.message, true)
+      );
+    },
+  });
+}
+
+/** 通常ストレージのファイル／フォルダー用コンテキスト項目 */
+function buildFileContextActions(item) {
+  const actions = [];
+  if (item.type === "folder") {
+    actions.push({ id: "open", label: "開く", icon: "folderOpen", keyHint: "Enter" });
+  } else {
+    if (canPreviewFile(item)) {
+      if (isOfficePreviewableFilename(item.name)) {
+        actions.push({
+          id: "preview-submenu",
+          label: "プレビュー",
+          icon: "eye",
+          keyHint: "Space",
+          children: [
+            { id: "preview-browser", label: "ブラウザで表示", icon: "eye" },
+            { id: "preview-app", label: "アプリで表示", icon: "eye" },
+          ],
+        });
+      } else {
+        actions.push({ id: "preview", label: "プレビュー", icon: "eye", keyHint: "Space" });
+      }
+    }
+    actions.push({ id: "download", label: "ダウンロード", icon: "download" });
+  }
+  actions.push({ id: "sep" });
+  if (item.type === "file") {
+    actions.push({ id: "share", label: "共有リンクを作成", icon: "share" });
+  }
+  actions.push({ id: "shortcut", label: "ショートカットリンク", icon: "link" });
+  if (item.type === "folder" && canUseExternalSharePaths()) {
+    actions.push({ id: "external-share", label: "外部共有フォルダ", icon: "globe" });
+  }
+  actions.push({ id: "sep" });
+  actions.push({ id: "cut", label: "切り取り", icon: "cut", keyHint: "⌘X" });
+  actions.push({ id: "copy", label: "コピー", icon: "clipboard", keyHint: "⌘C" });
+  if (item.type === "file") {
+    actions.push({ id: "duplicate", label: "複製", icon: "duplicate" });
+  }
+  actions.push({ id: "sep" });
+  actions.push({ id: "rename", label: "名前の変更", icon: "rename", keyHint: "F2" });
+  actions.push({ id: "move", label: "移動", icon: "moveTo" });
+  actions.push({ id: "sep" });
+  actions.push({ id: "agent", label: "AI エージェント連携", icon: "ai" });
+  actions.push({ id: "properties", label: "プロパティ", icon: "info", keyHint: "⌥Enter" });
+  actions.push({ id: "sep" });
+  actions.push({ id: "delete", label: "削除", icon: "trash", keyHint: "Delete", danger: true });
+  return actions;
+}
+
+function buildMultiFileContextActions() {
+  const actions = [];
+  const fileCount = getSelectedFileItems().length;
+  if (fileCount > 0) {
+    actions.push({ id: "share-selected", label: "共有リンクを作成", icon: "share" });
+  }
+  actions.push({ id: "shortcut-selected", label: "ショートカットリンク", icon: "link" });
+  if (fileCount > 0 || getSelectedStorageItems().some((i) => i.type === "folder")) {
+    actions.push({ id: "download-selected", label: "ダウンロード", icon: "download" });
+  }
+  actions.push({ id: "sep" });
+  actions.push({ id: "cut-selected", label: "切り取り", icon: "cut", keyHint: "⌘X" });
+  actions.push({ id: "copy-selected", label: "コピー", icon: "clipboard", keyHint: "⌘C" });
+  actions.push({ id: "move-selected", label: "移動", icon: "moveTo" });
+  actions.push({ id: "sep" });
+  actions.push({ id: "delete-selected", label: "削除", icon: "trash", keyHint: "Delete", danger: true });
+  return actions;
+}
+
+/** 単一項目のコンテキストメニュー（公開サイト） */
 function showWebSiteContextMenu(clientX, clientY, item) {
-  const menu = document.getElementById("cs-context-menu");
-  const title = document.getElementById("cs-context-menu-title");
-  const itemsEl = document.getElementById("cs-context-menu-items");
-  if (!menu || !title || !itemsEl) return;
-
   contextMenuItem = item;
-  title.textContent = item.name;
-
   const actions = [];
   if (item.isWebSiteRoot) {
-    actions.push({ id: "open", label: "開く" });
+    actions.push({ id: "open", label: "開く", icon: "folderOpen" });
     if (item.webSiteMeta?.public_url) {
-      actions.push({ id: "open-public-url", label: "公開URLを開く" });
+      actions.push({ id: "open-public-url", label: "公開URLを開く", icon: "globe" });
     }
-    actions.push({ id: "open-web-app", label: "ウェブサイト公開アプリで開く" });
+    actions.push({ id: "open-web-app", label: "ウェブサイト公開アプリで開く", icon: "globe" });
   } else if (isWebSiteFileView()) {
     if (item.type === "folder") {
-      actions.push({ id: "open", label: "開く" });
-      actions.push({ id: "rename", label: "名称変更" });
+      actions.push({ id: "open", label: "開く", icon: "folderOpen" });
+      actions.push({ id: "rename", label: "名称変更", icon: "rename" });
       actions.push({ id: "sep" });
-      actions.push({ id: "delete", label: "削除", danger: true });
+      actions.push({ id: "delete", label: "削除", icon: "trash", danger: true });
     } else {
       const relPath = getWebSiteRelPath(item);
       if (relPath && isEditableWebSiteFilePath(relPath)) {
-        actions.push({ id: "edit", label: "編集" });
+        actions.push({ id: "edit", label: "編集", icon: "rename" });
       }
-      actions.push({ id: "download", label: "ダウンロード" });
-      actions.push({ id: "rename", label: "名称変更" });
-      actions.push({ id: "open-web-app", label: "ウェブサイト公開アプリで開く" });
+      actions.push({ id: "download", label: "ダウンロード", icon: "download" });
+      actions.push({ id: "rename", label: "名称変更", icon: "rename" });
+      actions.push({ id: "open-web-app", label: "ウェブサイト公開アプリで開く", icon: "globe" });
       actions.push({ id: "sep" });
-      actions.push({ id: "delete", label: "削除", danger: true });
+      actions.push({ id: "delete", label: "削除", icon: "trash", danger: true });
     }
   } else if (item.type === "folder") {
-    actions.push({ id: "open", label: "開く" });
+    actions.push({ id: "open", label: "開く", icon: "folderOpen" });
   } else {
-    actions.push({ id: "download", label: "ダウンロード" });
-    actions.push({ id: "open-web-app", label: "ウェブサイト公開アプリで開く" });
+    actions.push({ id: "download", label: "ダウンロード", icon: "download" });
+    actions.push({ id: "open-web-app", label: "ウェブサイト公開アプリで開く", icon: "globe" });
   }
 
-  renderContextMenu(menu, title, itemsEl, clientX, clientY, actions, (action) => {
-    handleWebSiteContextAction(action, item);
+  openExplorerContextMenu({
+    x: clientX,
+    y: clientY,
+    title: item.name,
+    actions,
+    onAction: (action) => handleWebSiteContextAction(action, item),
   });
 }
 
@@ -1389,49 +1609,13 @@ function showContextMenu(clientX, clientY, item) {
     return;
   }
 
-  const menu = document.getElementById("cs-context-menu");
-  const title = document.getElementById("cs-context-menu-title");
-  const itemsEl = document.getElementById("cs-context-menu-items");
-  if (!menu || !title || !itemsEl) return;
-
   contextMenuItem = item;
-  title.textContent = item.name;
-
-  const actions = [];
-
-  if (item.type === "folder") {
-    actions.push({ id: "open", label: "開く" });
-    actions.push({ id: "shortcut", label: "ショートカットリンクを取得" });
-    if (canUseExternalSharePaths()) {
-      actions.push({ id: "external-share", label: "外部共有フォルダとして有効化" });
-    }
-  } else {
-    if (canPreviewFile(item)) {
-      if (isOfficePreviewableFilename(item.name)) {
-        actions.push({
-          id: "preview-submenu",
-          label: "プレビュー",
-          children: [
-            { id: "preview-browser", label: "ブラウザで表示" },
-            { id: "preview-app", label: "アプリで表示" },
-          ],
-        });
-      } else {
-        actions.push({ id: "preview", label: "プレビュー" });
-      }
-    }
-    actions.push({ id: "download", label: "ダウンロード" });
-    actions.push({ id: "share", label: "共有リンクを作成" });
-    actions.push({ id: "shortcut", label: "ショートカットリンクを取得" });
-    actions.push({ id: "runa-ask", label: "Runaに質問" });
-  }
-
-  actions.push({ id: "rename", label: "名称変更" });
-  actions.push({ id: "sep" });
-  actions.push({ id: "delete", label: "削除", danger: true });
-
-  renderContextMenu(menu, title, itemsEl, clientX, clientY, actions, (action) => {
-    handleContextAction(action, item);
+  openExplorerContextMenu({
+    x: clientX,
+    y: clientY,
+    title: item.name,
+    actions: buildFileContextActions(item),
+    onAction: (action) => handleContextAction(action, item),
   });
 }
 
@@ -1446,37 +1630,29 @@ function showMultiContextMenu(clientX, clientY) {
     return;
   }
 
-  const menu = document.getElementById("cs-context-menu");
-  const title = document.getElementById("cs-context-menu-title");
-  const itemsEl = document.getElementById("cs-context-menu-items");
-  if (!menu || !title || !itemsEl) return;
-
   contextMenuItem = null;
   const count = selectedItems.size;
-  title.textContent = `${count} 件を選択中`;
-
-  const actions = [];
   if (isWebSiteFileView()) {
-    actions.push({ id: "download-selected", label: "選択項目をダウンロード" });
-    actions.push({ id: "sep" });
-    actions.push({ id: "delete-selected", label: "選択項目を削除", danger: true });
-    renderContextMenu(menu, title, itemsEl, clientX, clientY, actions, (action) => {
-      handleWebSiteMultiContextAction(action);
+    openExplorerContextMenu({
+      x: clientX,
+      y: clientY,
+      title: `${count} 件を選択中`,
+      actions: [
+        { id: "download-selected", label: "選択項目をダウンロード", icon: "download" },
+        { id: "sep" },
+        { id: "delete-selected", label: "選択項目を削除", icon: "trash", danger: true },
+      ],
+      onAction: (action) => handleWebSiteMultiContextAction(action),
     });
     return;
   }
 
-  const fileCount = getSelectedFileItems().length;
-  if (fileCount > 0) {
-    actions.push({ id: "share-selected", label: "共有リンクを作成" });
-  }
-  actions.push({ id: "shortcut-selected", label: "ショートカットリンクを取得" });
-  actions.push({ id: "download-selected", label: "選択項目をダウンロード" });
-  actions.push({ id: "sep" });
-  actions.push({ id: "delete-selected", label: "選択項目を削除", danger: true });
-
-  renderContextMenu(menu, title, itemsEl, clientX, clientY, actions, (action) => {
-    handleMultiContextAction(action);
+  openExplorerContextMenu({
+    x: clientX,
+    y: clientY,
+    title: `${count} 件を選択中`,
+    actions: buildMultiFileContextActions(),
+    onAction: (action) => handleMultiContextAction(action),
   });
 }
 
@@ -1514,44 +1690,74 @@ async function handleWebSiteMultiContextAction(action) {
 
 /** ごみ箱: 単一項目のコンテキストメニュー */
 function showTrashContextMenu(clientX, clientY, item) {
-  const menu = document.getElementById("cs-context-menu");
-  const title = document.getElementById("cs-context-menu-title");
-  const itemsEl = document.getElementById("cs-context-menu-items");
-  if (!menu || !title || !itemsEl) return;
-
   contextMenuItem = item;
-  title.textContent = item.name;
-
-  const actions = [
-    { id: "trash-restore", label: "復元" },
-    { id: "sep" },
-    { id: "trash-purge", label: "完全に削除", danger: true },
-  ];
-
-  renderContextMenu(menu, title, itemsEl, clientX, clientY, actions, (action) => {
-    handleTrashContextAction(action, item);
+  openExplorerContextMenu({
+    x: clientX,
+    y: clientY,
+    title: item.name,
+    actions: [
+      { id: "trash-restore", label: "元の場所に復元", icon: "restore" },
+      { id: "sep" },
+      { id: "trash-purge", label: "完全に削除", icon: "trash", danger: true },
+    ],
+    onAction: (action) => handleTrashContextAction(action, item),
   });
 }
 
 /** ごみ箱: 複数選択時のコンテキストメニュー */
 function showTrashMultiContextMenu(clientX, clientY) {
-  const menu = document.getElementById("cs-context-menu");
-  const title = document.getElementById("cs-context-menu-title");
-  const itemsEl = document.getElementById("cs-context-menu-items");
-  if (!menu || !title || !itemsEl) return;
-
   contextMenuItem = null;
-  title.textContent = `${selectedItems.size} 件を選択中`;
-
-  const actions = [
-    { id: "trash-restore-selected", label: "選択項目を復元" },
-    { id: "sep" },
-    { id: "trash-purge-selected", label: "選択項目を完全に削除", danger: true },
-  ];
-
-  renderContextMenu(menu, title, itemsEl, clientX, clientY, actions, (action) => {
-    handleTrashMultiContextAction(action);
+  openExplorerContextMenu({
+    x: clientX,
+    y: clientY,
+    title: `${selectedItems.size} 件を選択中`,
+    actions: [
+      { id: "trash-restore-selected", label: "元の場所に復元", icon: "restore" },
+      { id: "sep" },
+      { id: "trash-purge-selected", label: "完全に削除", icon: "trash", danger: true },
+    ],
+    onAction: (action) => handleTrashMultiContextAction(action),
   });
+}
+
+/** 一覧余白の右クリックメニュー */
+function showEmptyContextMenu(clientX, clientY) {
+  if (trashView || webSitesView || searchActive) return;
+  openExplorerContextMenu({
+    x: clientX,
+    y: clientY,
+    actions: [
+      { id: "ctx-mkdir", label: "新しいフォルダー", icon: "folderPlus" },
+      { id: "ctx-upload", label: "ファイルをアップロード", icon: "upload" },
+      { id: "ctx-upload-folder", label: "フォルダーをアップロード", icon: "upload" },
+      { id: "sep" },
+      { id: "ctx-reload", label: "再読み込み", icon: "refresh" },
+      { id: "ctx-properties", label: "プロパティ", icon: "info" },
+    ],
+    onAction: (action) => handleEmptyContextAction(action),
+  });
+}
+
+function handleEmptyContextAction(action) {
+  if (action === "ctx-mkdir") {
+    handleMkdir().catch((err) => showToast(err.message, true));
+    return;
+  }
+  if (action === "ctx-upload") {
+    document.getElementById("cs-upload-input")?.click();
+    return;
+  }
+  if (action === "ctx-upload-folder") {
+    document.getElementById("cs-upload-folder-input")?.click();
+    return;
+  }
+  if (action === "ctx-reload") {
+    refreshListing();
+    return;
+  }
+  if (action === "ctx-properties") {
+    openPropertiesForCurrentFolder();
+  }
 }
 
 function handleTrashContextAction(action, item) {
@@ -1580,119 +1786,6 @@ function handleTrashMultiContextAction(action) {
   }
 }
 
-function renderContextMenuAction(action) {
-  if (action.id === "sep") {
-    return '<div class="cs-context-menu-sep" role="separator"></div>';
-  }
-
-  if (action.children?.length) {
-    const childButtons = action.children
-      .map(
-        (child) =>
-          `<button type="button" class="cs-context-menu-item" data-action="${child.id}" role="menuitem">${escapeHtml(child.label)}</button>`
-      )
-      .join("");
-    return `<div class="cs-context-menu-item has-submenu" role="none">
-      <button type="button" class="cs-context-menu-submenu-trigger" aria-haspopup="true" aria-expanded="false">
-        <span>${escapeHtml(action.label)}</span>
-        <span class="cs-context-menu-chevron" aria-hidden="true">›</span>
-      </button>
-      <div class="cs-context-submenu" role="menu">${childButtons}</div>
-    </div>`;
-  }
-
-  return `<button type="button" class="cs-context-menu-item${action.danger ? " is-danger" : ""}" data-action="${action.id}" role="menuitem">${escapeHtml(action.label)}</button>`;
-}
-
-function bindContextSubmenus(itemsEl) {
-  const mobile = isMobileLayout();
-  itemsEl.querySelectorAll(".cs-context-menu-item.has-submenu").forEach((item) => {
-    const trigger = item.querySelector(".cs-context-menu-submenu-trigger");
-    const submenu = item.querySelector(".cs-context-submenu");
-    if (!trigger) return;
-
-    const positionSubmenu = () => {
-      if (!submenu || mobile) return;
-      submenu.style.left = "";
-      submenu.style.right = "";
-      submenu.style.top = "";
-      const submenuRect = submenu.getBoundingClientRect();
-      const padding = 8;
-      if (submenuRect.right > window.innerWidth - padding) {
-        submenu.style.left = "auto";
-        submenu.style.right = "calc(100% - 2px)";
-      }
-      if (submenuRect.bottom > window.innerHeight - padding) {
-        submenu.style.top = "auto";
-        submenu.style.bottom = "0";
-      }
-    };
-
-    const open = () => {
-      itemsEl.querySelectorAll(".cs-context-menu-item.has-submenu.is-open").forEach((other) => {
-        if (other !== item) other.classList.remove("is-open");
-      });
-      item.classList.add("is-open");
-      trigger.setAttribute("aria-expanded", "true");
-      requestAnimationFrame(positionSubmenu);
-    };
-
-    const close = () => {
-      item.classList.remove("is-open");
-      trigger.setAttribute("aria-expanded", "false");
-      if (submenu) {
-        submenu.style.left = "";
-        submenu.style.right = "";
-        submenu.style.top = "";
-        submenu.style.bottom = "";
-      }
-    };
-
-    trigger.addEventListener("click", (e) => {
-      e.stopPropagation();
-      if (item.classList.contains("is-open")) close();
-      else open();
-    });
-
-    if (!mobile) {
-      item.addEventListener("mouseenter", open);
-      item.addEventListener("mouseleave", close);
-    }
-  });
-}
-
-function renderContextMenu(menu, _title, itemsEl, clientX, clientY, actions, onAction) {
-  itemsEl.innerHTML = actions.map((action) => renderContextMenuAction(action)).join("");
-
-  menu.hidden = false;
-  menu.style.visibility = "hidden";
-  menu.style.left = "0px";
-  menu.style.top = "0px";
-
-  const rect = menu.getBoundingClientRect();
-  const padding = 8;
-  let left = clientX;
-  let top = clientY;
-  if (left + rect.width > window.innerWidth - padding) {
-    left = window.innerWidth - rect.width - padding;
-  }
-  if (top + rect.height > window.innerHeight - padding) {
-    top = window.innerHeight - rect.height - padding;
-  }
-  menu.style.left = `${Math.max(padding, left)}px`;
-  menu.style.top = `${Math.max(padding, top)}px`;
-  menu.style.visibility = "";
-
-  bindContextSubmenus(itemsEl);
-
-  itemsEl.querySelectorAll("[data-action]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      onAction(btn.dataset.action);
-      hideContextMenu();
-    });
-  });
-}
-
 function handleMultiContextAction(action) {
   switch (action) {
     case "share-selected":
@@ -1704,6 +1797,17 @@ function handleMultiContextAction(action) {
     case "download-selected":
       handleDownloadSelected();
       break;
+    case "cut-selected":
+      setStorageClipboard("cut", getSelectedStorageItems());
+      showToast("切り取りました");
+      break;
+    case "copy-selected":
+      setStorageClipboard("copy", getSelectedStorageItems());
+      showToast("コピーしました");
+      break;
+    case "move-selected":
+      startMovePick(getSelectedStorageItems());
+      break;
     case "delete-selected":
       handleDelete();
       break;
@@ -1713,9 +1817,10 @@ function handleMultiContextAction(action) {
 }
 
 function handleContextAction(action, item) {
+  const targets = getContextTargetItems(item);
   switch (action) {
     case "open":
-      openFolderItem(item);
+      void openFolderByPath(item.path);
       break;
     case "preview":
     case "preview-browser":
@@ -1740,9 +1845,26 @@ function handleContextAction(action, item) {
     case "external-share":
       openExternalShareDialog({ path: item.path, existingFolder: true });
       break;
-    case "runa-ask":
+    case "cut":
+      setStorageClipboard("cut", targets);
+      showToast("切り取りました");
+      break;
+    case "copy":
+      setStorageClipboard("copy", targets);
+      showToast("コピーしました");
+      break;
+    case "duplicate":
+      void duplicateStorageItem(item);
+      break;
+    case "move":
+      startMovePick(targets);
+      break;
+    case "agent":
       selectSingleItem(item.path);
-      attachStorageReference(item);
+      document.getElementById("cs-agent-btn")?.click();
+      break;
+    case "properties":
+      openPropertiesDialog(item);
       break;
     case "rename":
       renameItem(item);
@@ -1755,12 +1877,17 @@ function handleContextAction(action, item) {
   }
 }
 
-function openFolderItem(item) {
-  currentPath = item.path;
+async function openFolderByPath(path) {
+  if (await tryCompleteMovePickToPath(path)) return;
+  currentPath = path;
   selectedItems.clear();
   selectionAnchorIndex = -1;
   refreshListing();
   renderRoots();
+}
+
+function openFolderItem(item) {
+  void openFolderByPath(item.path);
 }
 
 function updateOfficePreviewFooter(info) {
@@ -2543,32 +2670,12 @@ function syncExplorerChrome() {
     if (selectedItems.size === 0) {
       updateDetailsPane({ empty: "項目を選ぶと、ここに詳細が表示されます" });
     } else if (selectedItems.size > 1) {
-      updateDetailsPane({ empty: `${selectedItems.size} 件を選択中` });
+      updateDetailsPane({
+        multi: { count: selectedItems.size, totalSizeLabel: selectedBytes > 0 ? formatBytes(selectedBytes) : undefined },
+      });
     } else {
       const item = getItemByPath([...selectedItems][0]);
-      if (item) {
-        updateDetailsPane({
-          name: item.name,
-          sub: item.type === "folder" ? "フォルダー" : "ファイル",
-          actionsHtml: `<div class="cs-details-actions">
-              <button type="button" class="cs-details-btn is-primary" id="cs-details-primary">${item.type === "folder" ? "開く" : "プレビュー"}</button>
-              <button type="button" class="cs-details-btn" id="cs-details-share-link">共有リンク</button>
-              ${item.type === "folder" && canUseExternalSharePaths() ? '<button type="button" class="cs-details-btn" id="cs-details-external-share">外部共有フォルダ</button>' : ""}
-            </div>`,
-        });
-        document.getElementById("cs-details-primary")?.addEventListener("click", () => {
-          if (item.type === "folder") openFolderItem(item);
-          else previewFile(item);
-        });
-        document.getElementById("cs-details-share-link")?.addEventListener("click", () => {
-          if (item.type === "file") openShareDialog([item]);
-        });
-        document.getElementById("cs-details-external-share")?.addEventListener("click", () => {
-          openExternalShareDialog({ path: item.path, existingFolder: true }).catch((err) =>
-            showToast(err.message, true)
-          );
-        });
-      }
+      if (item) bindSelectedItemDetailsPane(item);
     }
   }
 
@@ -2714,12 +2821,14 @@ function renderRoots() {
   list.innerHTML = html;
 
   list.querySelectorAll("[data-tree-path][data-root-drive]").forEach((btn) => {
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", async () => {
+      const dest = btn.dataset.treePath ?? "";
+      if (await tryCompleteMovePickToPath(dest)) return;
       trashView = false;
       webSitesView = false;
       currentWebSiteId = null;
       webSiteDir = "";
-      currentPath = btn.dataset.treePath;
+      currentPath = dest;
       selectedItems.clear();
       selectionAnchorIndex = -1;
       updateToolbarForView();
@@ -2730,12 +2839,14 @@ function renderRoots() {
   });
 
   list.querySelectorAll("[data-tree-path]:not([data-root-drive]):not([data-root-trash]):not([data-root-websites])").forEach((btn) => {
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", async () => {
+      const dest = btn.dataset.treePath ?? "";
+      if (await tryCompleteMovePickToPath(dest)) return;
       trashView = false;
       webSitesView = false;
       currentWebSiteId = null;
       webSiteDir = "";
-      currentPath = btn.dataset.treePath;
+      currentPath = dest;
       selectedItems.clear();
       selectionAnchorIndex = -1;
       updateToolbarForView();
@@ -2947,11 +3058,7 @@ function bindFileEntryEvents(entry) {
     }
 
     if (item.type === "folder") {
-      currentPath = path;
-      selectedItems.clear();
-      selectionAnchorIndex = -1;
-      refreshListing();
-      renderRoots();
+      void openFolderByPath(path);
       return;
     }
 
@@ -2975,11 +3082,7 @@ function bindFileEntryEvents(entry) {
       return;
     }
     if (item.type === "folder") {
-      currentPath = path;
-      selectedItems.clear();
-      selectionAnchorIndex = -1;
-      refreshListing();
-      renderRoots();
+      void openFolderByPath(path);
       return;
     }
     if (canPreviewFile(item)) previewFile(item);
@@ -4574,6 +4677,28 @@ function bindEvents() {
       showToast(err?.message ?? "ファイルの読み込みに失敗しました", true);
     }
   });
+
+  document.getElementById("cs-properties-dialog-close")?.addEventListener("click", () => {
+    document.getElementById("cs-properties-dialog")?.close();
+  });
+  document.getElementById("cs-properties-dialog-ok")?.addEventListener("click", () => {
+    document.getElementById("cs-properties-dialog")?.close();
+  });
+  document.getElementById("cs-properties-dialog")?.addEventListener("cancel", (e) => {
+    e.preventDefault();
+    e.target.close();
+  });
+
+  const onListEmptyContextMenu = (e) => {
+    if (e.target.closest(".cs-file-entry")) return;
+    e.preventDefault();
+    selectedItems.clear();
+    selectionAnchorIndex = -1;
+    syncExplorerChrome();
+    showEmptyContextMenu(e.clientX, e.clientY);
+  };
+  document.getElementById("cs-table-wrap")?.addEventListener("contextmenu", onListEmptyContextMenu);
+  document.getElementById("cs-icon-grid")?.addEventListener("contextmenu", onListEmptyContextMenu);
 }
 
 async function init() {
