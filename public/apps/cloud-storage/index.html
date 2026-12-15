@@ -129,7 +129,13 @@
           </div>
           <p class="cs-trash-status-note">90日経過または50GB超過で自動削除</p>
         </div>
-        <p class="cs-upload-progress" id="cs-delete-progress" hidden role="status"></p>
+        <div class="cs-delete-banner" id="cs-delete-banner" hidden role="status" aria-live="polite">
+          <div class="cs-delete-banner-track" aria-hidden="true">
+            <div class="cs-delete-banner-bar" id="cs-delete-banner-bar"></div>
+          </div>
+          <p class="cs-delete-banner-label" id="cs-delete-banner-label">ごみ箱に移動中…</p>
+        </div>
+        <p class="cs-upload-progress" id="cs-delete-progress" hidden aria-hidden="true"></p>
         <nav class="cs-breadcrumb" id="cs-breadcrumb" aria-label="パス"></nav>
 
         <section class="cs-search-panel" id="cs-search-panel" aria-label="ファイル検索">
@@ -181,6 +187,13 @@
             <tbody id="cs-files-body"></tbody>
           </table>
           <div class="cs-icon-grid" id="cs-icon-grid" hidden></div>
+          <div class="cs-delete-overlay" id="cs-delete-overlay" hidden>
+            <div class="cs-delete-overlay-card">
+              <span class="cs-delete-spinner" aria-hidden="true"></span>
+              <p class="cs-delete-overlay-label" id="cs-delete-overlay-label">ごみ箱に移動中…</p>
+              <p class="cs-delete-overlay-detail" id="cs-delete-overlay-detail"></p>
+            </div>
+          </div>
         </div>
       </main>
     </div>

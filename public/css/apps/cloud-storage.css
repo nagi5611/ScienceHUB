@@ -247,6 +247,7 @@ body.cs-app-body {
 }
 
 .cs-main {
+  position: relative;
   padding: 1rem 1.25rem 2rem;
   display: flex;
   flex-direction: column;
@@ -254,6 +255,99 @@ body.cs-app-body {
   min-width: 0;
   max-width: 100%;
   overflow-x: clip;
+}
+
+.cs-main.is-delete-busy {
+  cursor: progress;
+}
+
+.cs-delete-banner {
+  margin-bottom: 0.25rem;
+  padding: 0.75rem 0.875rem;
+  border: 1px solid #fecaca;
+  border-radius: var(--cs-radius);
+  background: #fff7ed;
+}
+
+.cs-delete-banner-track {
+  height: 8px;
+  background: #fee2e2;
+  border-radius: 999px;
+  overflow: hidden;
+  margin-bottom: 0.5rem;
+}
+
+.cs-delete-banner-bar {
+  height: 100%;
+  width: 0;
+  background: linear-gradient(90deg, #f97316, #ef4444);
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+
+.cs-delete-banner-label {
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--cs-text);
+  font-weight: 500;
+}
+
+.cs-delete-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(2px);
+}
+
+.cs-delete-overlay-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 1.25rem 1.5rem;
+  border: 1px solid var(--cs-border);
+  border-radius: var(--cs-radius);
+  background: #fff;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.12);
+  max-width: min(360px, calc(100% - 2rem));
+  text-align: center;
+}
+
+.cs-delete-spinner {
+  width: 2.25rem;
+  height: 2.25rem;
+  border: 3px solid #e5e7eb;
+  border-top-color: #ef4444;
+  border-radius: 50%;
+  animation: cs-delete-spinner 0.75s linear infinite;
+}
+
+@keyframes cs-delete-spinner {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.cs-delete-overlay-label {
+  margin: 0;
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+
+.cs-delete-overlay-detail {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--cs-muted);
+  word-break: break-all;
+}
+
+.cs-delete-current-name {
+  font-weight: 500;
+  color: var(--cs-text);
 }
 
 .cs-main.is-dragover {
