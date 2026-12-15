@@ -69,7 +69,19 @@ function renderFileList(token, items) {
   list.innerHTML = items
     .map(
       (item) => `
-    <li class="share-file-item">
+    <li class="share-file-item ext-share-file-item">
+      <button
+        type="button"
+        class="ext-share-delete-btn"
+        data-delete-file="${escapeHtml(item.name)}"
+        aria-label="${escapeHtml(item.name)} を完全削除"
+        title="完全削除"
+      >
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+          <path d="M4 7h16M9 7V5a1 1 0 011-1h4a1 1 0 011 1v2m2 0v12a2 2 0 01-2 2H8a2 2 0 01-2-2V7h12z" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M10 11v6M14 11v6" stroke-linecap="round"/>
+        </svg>
+      </button>
       <div class="share-file-row">
         <div class="share-file-info">
           <span class="share-file-name">${escapeHtml(item.name)}</span>
@@ -194,6 +206,47 @@ async function main() {
   }
 
   wireUploadUi(token, uploadProgress);
+  wireFileListDelete(token);
+}
+
+async function deleteExternalShareFile(token, filename) {
+  const label = filename.length > 80 ? `${filename.slice(0, 77)}…` : filename;
+  if (
+    !window.confirm(
+      `「${label}」を完全に削除しますか？\nごみ箱に移動せず、元に戻せません。`
+    )
+  ) {
+    return;
+  }
+
+  await apiJson("external-share/delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token, file: filename }),
+  });
+  await refreshPage(token);
+}
+
+function wireFileListDelete(token) {
+  const list = document.getElementById("ext-share-file-list");
+  if (!list) return;
+
+  list.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-delete-file]");
+    if (!btn || btn.disabled) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const filename = btn.getAttribute("data-delete-file") ?? "";
+    if (!filename) return;
+    btn.disabled = true;
+    deleteExternalShareFile(token, filename)
+      .catch((err) => {
+        window.alert(err.message ?? "削除に失敗しました");
+      })
+      .finally(() => {
+        btn.disabled = false;
+      });
+  });
 }
 
 main();

@@ -100,6 +100,39 @@
   font-weight: 600;
 }
 
+.ext-share-file-item {
+  position: relative;
+  padding-top: 2.25rem;
+}
+
+.ext-share-delete-btn {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border: 1px solid var(--share-border);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--share-muted);
+  cursor: pointer;
+}
+
+.ext-share-delete-btn:hover:not(:disabled) {
+  color: var(--share-danger);
+  border-color: #fecaca;
+  background: #fef2f2;
+}
+
+.ext-share-delete-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 /* アップロード進捗バナー */
 .ext-upload-banner {
   margin-bottom: 1rem;

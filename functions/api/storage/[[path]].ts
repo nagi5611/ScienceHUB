@@ -64,6 +64,7 @@ import {
 } from "../../lib/storage/shortcut";
 import {
   createExternalShareFolder,
+  deleteExternalShareFile,
   downloadExternalShareFile,
   getExternalShareByToken,
   getExternalShareCreatorQuotaHint,
@@ -242,6 +243,23 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         const message =
           error instanceof Error ? error.message : "ダウンロードに失敗しました";
         return jsonError(message, 404);
+      }
+    },
+    "external-share/delete": async () => {
+      if (method !== "POST") return jsonError("Method Not Allowed", 405);
+      const body = await request.json<{ token?: string; file?: string }>();
+      const token = body.token?.trim() ?? "";
+      const file = body.file?.trim() ?? "";
+      if (!token || !file) {
+        return jsonError("token と file が必要です", 400);
+      }
+      try {
+        const result = await deleteExternalShareFile(env, db, token, file);
+        return Response.json(result);
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "削除に失敗しました";
+        return jsonError(message, 400);
       }
     },
   };

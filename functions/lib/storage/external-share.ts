@@ -12,7 +12,7 @@ import {
   type StorageRootType,
 } from "./keys";
 import { listDirectory } from "./list";
-import { mkdirWithAuth } from "./operations";
+import { deleteStoragePath, mkdirWithAuth } from "./operations";
 import { authorizeStoragePath } from "./permissions";
 import { getStorageRootById, type StorageRootRow } from "./quota";
 import {
@@ -589,6 +589,50 @@ export async function downloadExternalShareFile(
     rootKey: parsed.rootKey,
     relativePath: relativeFilePath,
   });
+}
+
+/** 外部共有フォルダ内のファイルを完全削除（ごみ箱を経由しない） */
+export async function deleteExternalShareFile(
+  env: Env,
+  db: D1Database,
+  token: string,
+  filenameInput: string
+): Promise<{ deleted: true; freed_bytes: number }> {
+  const share = await getExternalShareByToken(db, token);
+  if (!share) throw new Error("外部共有フォルダが見つかりません");
+
+  const filename = sanitizeExternalShareFilename(filenameInput);
+  if (!filename) throw new Error("ファイル名が不正です");
+
+  const parsed = parseLogicalPath(share.storage_path);
+  if (!parsed) throw new Error("パスが不正です");
+
+  const relativeFilePath = share.folder_logical_dir
+    ? `${share.folder_logical_dir}/${filename}`
+    : filename;
+
+  if (
+    !isFileInExternalShareFolderRoot(relativeFilePath, share.folder_logical_dir)
+  ) {
+    throw new Error("ファイルが見つかりません");
+  }
+
+  const { freedBytes } = await deleteStoragePath(
+    env,
+    db,
+    {
+      rootType: parsed.rootType,
+      rootKey: parsed.rootKey,
+      relativePath: relativeFilePath,
+    },
+    false
+  );
+
+  if (freedBytes > 0) {
+    await subtractExternalShareUsedBytes(db, share.id, freedBytes);
+  }
+
+  return { deleted: true, freed_bytes: freedBytes };
 }
 
 export async function assertExternalShareUploadAllowed(
