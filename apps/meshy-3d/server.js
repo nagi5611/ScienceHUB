@@ -12,9 +12,31 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3920;
+const HOST = process.env.HOST || '127.0.0.1';
+
+const ALLOWED_IMAGE_MIMES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+]);
+
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 20 * 1024 * 1024 },
+  limits: {
+    fileSize: 20 * 1024 * 1024,
+    files: 1,
+    fields: 32,
+    parts: 40,
+  },
+  fileFilter(_req, file, cb) {
+    const mime = (file.mimetype || '').toLowerCase();
+    if (ALLOWED_IMAGE_MIMES.has(mime)) {
+      cb(null, true);
+      return;
+    }
+    cb(new Error(`unsupported image type: ${mime || 'unknown'}`));
+  },
 });
 
 const app = express();
@@ -29,64 +51,92 @@ function requireApiKey() {
   return key;
 }
 
+/** @param {unknown} err */
+function uploadErrorMessage(err) {
+  if (err instanceof multer.MulterError) {
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      return 'image file too large (max 20MB)';
+    }
+    if (err.code === 'LIMIT_FILE_COUNT' || err.code === 'LIMIT_UNEXPECTED_FILE') {
+      return 'only one image file field is allowed';
+    }
+    if (err.code === 'LIMIT_FIELD_COUNT' || err.code === 'LIMIT_PART_COUNT') {
+      return 'too many form fields';
+    }
+    return err.message;
+  }
+  if (err instanceof Error) {
+    return err.message;
+  }
+  return 'upload failed';
+}
+
 /** SSE-style progress via JSON chunks on a single long poll response is heavy; use status endpoint instead. */
 const jobs = new Map();
 
-app.post('/api/generate', upload.single('image'), async (req, res) => {
-  try {
-    const apiKey = requireApiKey();
-    const file = req.file;
-    if (!file) {
-      res.status(400).json({ error: 'image file required' });
+app.post('/api/generate', (req, res) => {
+  upload.single('image')(req, res, async (uploadErr) => {
+    if (uploadErr) {
+      res.status(400).json({ error: uploadErrorMessage(uploadErr) });
       return;
     }
 
-    const mode = req.body.mode ?? 'ugc';
-    if (!['print', 'lowpoly', 'ugc'].includes(mode)) {
-      res.status(400).json({ error: 'invalid mode' });
-      return;
-    }
+    try {
+      const apiKey = requireApiKey();
+      const file = req.file;
+      if (!file) {
+        res.status(400).json({ error: 'image file required' });
+        return;
+      }
 
-    const texturePrompt = (req.body.texturePrompt ?? '').trim();
-    const printWithColor = req.body.printWithColor === 'true' || req.body.printWithColor === true;
-    const runPrintPipeline =
-      req.body.runPrintPipeline === 'true' || req.body.runPrintPipeline === true;
-    const smartTopology =
-      req.body.smartTopology === 'meshy-t2' ? 'meshy-t2' : 'meshy-t2.5';
-    const targetPolycount = Number(req.body.targetPolycount) || 4000;
+      const mode = req.body.mode ?? 'ugc';
+      if (!['print', 'lowpoly', 'ugc'].includes(mode)) {
+        res.status(400).json({ error: 'invalid mode' });
+        return;
+      }
 
-    if (mode === 'print' && texturePrompt && !printWithColor) {
-      res.status(400).json({
-        error: 'texture_prompt requires color print (meshy-7)',
+      const texturePrompt = (req.body.texturePrompt ?? '').trim();
+      const printWithColor = req.body.printWithColor === 'true' || req.body.printWithColor === true;
+      const runPrintPipeline =
+        req.body.runPrintPipeline === 'true' || req.body.runPrintPipeline === true;
+      const smartTopology =
+        req.body.smartTopology === 'meshy-t2' ? 'meshy-t2' : 'meshy-t2.5';
+      const targetPolycount = Number(req.body.targetPolycount) || 4000;
+
+      if (mode === 'print' && texturePrompt && !printWithColor) {
+        res.status(400).json({
+          error: 'texture_prompt requires color print (meshy-7)',
+        });
+        return;
+      }
+
+      const mime = file.mimetype || 'image/png';
+      const imageDataUri = toDataUri(mime, file.buffer);
+
+      const jobId = crypto.randomUUID();
+      jobs.set(jobId, { status: 'starting', progress: 0 });
+      res.json({ jobId });
+
+      runJob(jobId, {
+        apiKey,
+        mode,
+        imageDataUri,
+        texturePrompt,
+        printWithColor,
+        runPrintPipeline,
+        smartTopology,
+        targetPolycount,
+      }).catch((err) => {
+        jobs.set(jobId, {
+          status: 'failed',
+          error: err.message,
+        });
       });
-      return;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'request failed';
+      res.status(500).json({ error: message });
     }
-
-    const mime = file.mimetype || 'image/png';
-    const imageDataUri = toDataUri(mime, file.buffer);
-
-    const jobId = crypto.randomUUID();
-    jobs.set(jobId, { status: 'starting', progress: 0 });
-    res.json({ jobId });
-
-    runJob(jobId, {
-      apiKey,
-      mode,
-      imageDataUri,
-      texturePrompt,
-      printWithColor,
-      runPrintPipeline,
-      smartTopology,
-      targetPolycount,
-    }).catch((err) => {
-      jobs.set(jobId, {
-        status: 'failed',
-        error: err.message,
-      });
-    });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
+  });
 });
 
 app.get('/api/jobs/:id', (req, res) => {
@@ -176,6 +226,6 @@ async function runJob(jobId, opts) {
   });
 }
 
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`RUNA-3D standalone listening on http://0.0.0.0:${PORT}`);
+app.listen(PORT, HOST, () => {
+  console.log(`RUNA-3D standalone listening on http://${HOST}:${PORT}`);
 });
