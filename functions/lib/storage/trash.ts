@@ -37,6 +37,11 @@ import { getFileMeta } from "./meta";
 import { authorizeStoragePath } from "./permissions";
 import type { StorageAction } from "./meta";
 import { subtractUsedBytes } from "./quota";
+import {
+  addExternalShareUsedBytes,
+  adjustExternalShareUsedForDeletedFile,
+  findActiveExternalShareForFilePath,
+} from "./external-share";
 import { resolveRootForPath } from "./roots";
 import { listExistingFilenames } from "./upload";
 
@@ -304,6 +309,14 @@ export async function moveStoragePathToTrash(
     console.error("storage file index trash delete failed:", err);
   }
 
+  if (!isDirectory && sizeBytes > 0) {
+    await adjustExternalShareUsedForDeletedFile(
+      db,
+      originalLogicalPath,
+      sizeBytes
+    );
+  }
+
   return { trashId, sizeBytes };
 }
 
@@ -552,6 +565,14 @@ export async function restoreTrashItem(
     parsed.rootKey,
     targetRelative
   );
+
+  if (row.item_type === "file" && row.size_bytes > 0) {
+    const share = await findActiveExternalShareForFilePath(db, restoredPath);
+    if (share) {
+      await addExternalShareUsedBytes(db, share.id, row.size_bytes);
+    }
+  }
+
   return { path: restoredPath, renamed };
 }
 

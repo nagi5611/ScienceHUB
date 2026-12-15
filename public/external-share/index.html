@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/favicon-32.png" sizes="32x32" type="image/png">
+  <meta name="theme-color" content="#f38020">
+  <title>外部共有フォルダ — ScienceHUB</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/share.css">
+  <link rel="stylesheet" href="/external-share/external-share.css">
+</head>
+<body class="share-body">
+  <main class="share-page" id="ext-share-page">
+    <header class="share-header">
+      <p class="share-brand">ScienceHUB</p>
+      <h1 class="share-title">外部共有フォルダ</h1>
+    </header>
+
+    <div class="share-card" id="ext-share-loading" role="status">
+      <p>読み込み中…</p>
+    </div>
+
+    <div class="share-card share-card--error" id="ext-share-error" hidden>
+      <p class="share-error-text" id="ext-share-error-text"></p>
+    </div>
+
+    <div class="share-card" id="ext-share-content" hidden>
+      <p class="share-meta" id="ext-share-meta"></p>
+      <div class="ext-share-quota" id="ext-share-quota" role="progressbar" aria-valuemin="0" aria-valuemax="100">
+        <div class="ext-share-quota-bar" id="ext-share-quota-bar"></div>
+        <p class="ext-share-quota-label" id="ext-share-quota-label"></p>
+      </div>
+
+      <div class="ext-share-drop" id="ext-share-drop" tabindex="0">
+        <p class="ext-share-drop-lead">ファイルをドラッグ＆ドロップ、または</p>
+        <label class="ext-share-file-label">
+          <span class="share-btn">ファイルを選択</span>
+          <input type="file" id="ext-share-file-input" multiple hidden>
+        </label>
+        <p class="ext-share-upload-status" id="ext-share-upload-status" hidden></p>
+      </div>
+
+      <h2 class="ext-share-list-title">ファイル一覧</h2>
+      <ul class="share-file-list" id="ext-share-file-list"></ul>
+    </div>
+  </main>
+
+  <script type="module" src="/external-share/external-share.js"></script>
+  <script src="/js/pwa-register.js" type="module"></script>
+</body>
+</html>

@@ -92,6 +92,7 @@
             <div class="cs-toolbar-menu app-overflow-menu" id="cs-toolbar-menu" role="menu" hidden>
               <button type="button" class="cs-btn" id="cs-upload-folder-btn">フォルダをアップロード</button>
               <button type="button" class="cs-btn" id="cs-shortcut-btn">ショートカットリンク</button>
+              <button type="button" class="cs-btn" id="cs-external-share-btn">外部共有フォルダ</button>
               <button type="button" class="cs-btn" id="cs-agent-btn">AI エージェント連携</button>
               <button type="button" class="cs-btn" id="cs-rename-btn">リネーム</button>
               <div class="cs-sort-controls">
@@ -232,6 +233,18 @@
     <footer class="cs-upload-dialog-footer" id="cs-share-dialog-footer">
       <button type="button" class="cs-btn" id="cs-share-dialog-cancel">キャンセル</button>
       <button type="button" class="cs-btn cs-btn-primary" id="cs-share-dialog-create">リンクを作成</button>
+    </footer>
+  </dialog>
+
+  <dialog class="cs-upload-dialog" id="cs-external-share-dialog">
+    <header class="cs-upload-dialog-header">
+      <h2 class="cs-upload-dialog-title" id="cs-external-share-dialog-title">外部共有フォルダ</h2>
+      <button type="button" class="cs-preview-close" id="cs-external-share-dialog-close" aria-label="閉じる">✕</button>
+    </header>
+    <div class="cs-upload-dialog-body" id="cs-external-share-dialog-body"></div>
+    <footer class="cs-upload-dialog-footer" id="cs-external-share-dialog-footer">
+      <button type="button" class="cs-btn" id="cs-external-share-dialog-cancel">キャンセル</button>
+      <button type="button" class="cs-btn cs-btn-primary" id="cs-external-share-dialog-submit">作成</button>
     </footer>
   </dialog>
 
