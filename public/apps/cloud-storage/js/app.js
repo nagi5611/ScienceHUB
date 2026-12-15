@@ -79,6 +79,17 @@ import {
   saveWebSiteFileContent,
   uploadWebSiteFiles,
 } from "./web-site-file-ops.js";
+import {
+  applyChromeIcons,
+  decorateBreadcrumb,
+  initExplorerShell,
+  setNavButtons,
+  syncCmdbarMode,
+  treeExpandedPaths,
+  updateDetailsPane,
+  updateStatusBar,
+} from "./explorer-shell.js";
+import { iconHtml } from "./hub-icon.js";
 
 let roots = [];
 let currentPath = "";
@@ -125,6 +136,13 @@ let editingWebSitePath = null;
 let webSitesCache = [];
 const WEB_PUBLISH_API = "/api/website-publish";
 let viewMode = "list";
+let detailsPaneOpen = true;
+/** @type {string[]} */
+let pathHistory = [];
+let pathHistoryIndex = -1;
+let skipPathHistoryPush = false;
+/** @type {Map<string, { token?: string }>} */
+const externalShareByFolderPath = new Map();
 
 const SEARCH_SCOPE_LABELS = {
   folder: "このフォルダ内",
@@ -321,11 +339,12 @@ function updateViewModeUi() {
   if (grid) grid.hidden = !icons;
   if (viewModeBar) viewModeBar.hidden = isAlternateView();
 
-  document.querySelectorAll(".cs-view-mode-btn").forEach((btn) => {
+  document.querySelectorAll("#cs-view-mode button[data-view-mode]").forEach((btn) => {
     const active = btn.dataset.viewMode === viewMode;
     btn.classList.toggle("is-active", active);
     btn.setAttribute("aria-pressed", active ? "true" : "false");
   });
+  syncExplorerChrome();
 }
 
 function handleViewModeChange(mode) {
@@ -344,7 +363,7 @@ function handleViewModeChange(mode) {
 }
 
 function bindViewModeControls() {
-  document.querySelectorAll(".cs-view-mode-btn").forEach((btn) => {
+  document.querySelectorAll("#cs-view-mode button[data-view-mode]").forEach((btn) => {
     btn.addEventListener("click", () => {
       handleViewModeChange(btn.dataset.viewMode ?? "list");
     });
@@ -421,6 +440,12 @@ function updateToolbarForView() {
 
   const sortControls = document.querySelector(".cs-sort-controls");
   if (sortControls) sortControls.hidden = trashView || webSitesView;
+
+  syncCmdbarMode({
+    trashView,
+    webSitesView,
+    selectionCount: selectedItems.size,
+  });
 }
 
 function enterTrashView(rootPath = null) {
@@ -963,6 +988,7 @@ function applySelectionToUi() {
     if (cb) cb.checked = selected;
   });
   syncEntryDragState();
+  syncExplorerChrome();
 }
 
 function getItemIndex(path) {
@@ -2223,6 +2249,7 @@ function clearSearch() {
 
 function refreshListing() {
   syncViewModeForCurrentPath();
+  recordPathHistory();
   if (trashView) loadTrash();
   else if (webSitesView) {
     if (currentWebSiteId) loadWebSiteFiles();
@@ -2395,50 +2422,304 @@ async function checkAccess() {
   return true;
 }
 
+async function refreshExternalShareIndex() {
+  if (!canUseExternalSharePaths()) return;
+  try {
+    const data = await listMyExternalShares();
+    externalShareByFolderPath.clear();
+    for (const share of data.shares ?? []) {
+      if (share.folder_path) externalShareByFolderPath.set(share.folder_path, share);
+    }
+  } catch {
+    /* optional */
+  }
+}
+
+function recordPathHistory() {
+  if (trashView || webSitesView || searchActive || !currentPath) {
+    updateNavButtons();
+    return;
+  }
+  if (skipPathHistoryPush) {
+    skipPathHistoryPush = false;
+    updateNavButtons();
+    return;
+  }
+  const last = pathHistory[pathHistoryIndex];
+  if (last === currentPath) {
+    updateNavButtons();
+    return;
+  }
+  pathHistory = pathHistory.slice(0, pathHistoryIndex + 1);
+  pathHistory.push(currentPath);
+  pathHistoryIndex = pathHistory.length - 1;
+  updateNavButtons();
+}
+
+function updateNavButtons() {
+  const parts = (currentPath ?? "").split("/").filter(Boolean);
+  const canUp = parts.length > 2 && !trashView && !webSitesView && !searchActive;
+  setNavButtons({
+    canBack: pathHistoryIndex > 0,
+    canForward: pathHistoryIndex < pathHistory.length - 1,
+    canUp,
+  });
+}
+
+function navigatePathHistory(delta) {
+  const next = pathHistoryIndex + delta;
+  if (next < 0 || next >= pathHistory.length) return;
+  pathHistoryIndex = next;
+  skipPathHistoryPush = true;
+  trashView = false;
+  webSitesView = false;
+  searchActive = false;
+  currentPath = pathHistory[next];
+  selectedItems.clear();
+  selectionAnchorIndex = -1;
+  updateToolbarForView();
+  refreshListing();
+  renderRoots();
+}
+
+function navigateToParentFolder() {
+  if (trashView || webSitesView || searchActive || !currentPath) return;
+  const parts = currentPath.split("/").filter(Boolean);
+  if (parts.length <= 2) return;
+  parts.pop();
+  currentPath = parts.join("/");
+  selectedItems.clear();
+  selectionAnchorIndex = -1;
+  refreshListing();
+  renderRoots();
+}
+
+function getCurrentFolderLabel() {
+  if (trashView) return "ごみ箱";
+  if (webSitesView) {
+    if (currentWebSiteId) {
+      const site = getWebSiteById(currentWebSiteId);
+      return site?.title ?? "公開サイト";
+    }
+    return "公開サイト";
+  }
+  if (searchActive) return "検索結果";
+  if (!currentPath) return "—";
+  const parts = currentPath.split("/").filter(Boolean);
+  return parts[parts.length - 1] ?? currentPath;
+}
+
+function syncExplorerChrome() {
+  const nameEl = document.getElementById("cs-list-folder-name");
+  const countEl = document.getElementById("cs-list-item-count");
+  if (nameEl) nameEl.textContent = getCurrentFolderLabel();
+  if (countEl) countEl.textContent = String(listItems.length);
+
+  let selectedBytes = 0;
+  for (const p of selectedItems) {
+    const it = getItemByPath(p);
+    if (it?.sizeBytes) selectedBytes += it.sizeBytes;
+  }
+
+  const quickQuery = document.getElementById("cs-search-quick")?.value ?? "";
+  updateStatusBar({
+    total: listItems.length,
+    selectedCount: selectedItems.size,
+    selectedLabel: selectedBytes > 0 ? formatBytes(selectedBytes) : undefined,
+    query: searchActive ? searchQuery : quickQuery,
+    viewLabel: isIconViewMode() ? "大アイコン" : "詳細",
+  });
+
+  syncCmdbarMode({
+    trashView,
+    webSitesView,
+    selectionCount: selectedItems.size,
+  });
+  updateNavButtons();
+
+  const details = document.getElementById("cs-details");
+  if (details && detailsPaneOpen) {
+    details.hidden = false;
+    if (selectedItems.size === 0) {
+      updateDetailsPane({ empty: "項目を選ぶと、ここに詳細が表示されます" });
+    } else if (selectedItems.size > 1) {
+      updateDetailsPane({ empty: `${selectedItems.size} 件を選択中` });
+    } else {
+      const item = getItemByPath([...selectedItems][0]);
+      if (item) {
+        updateDetailsPane({
+          name: item.name,
+          sub: item.type === "folder" ? "フォルダー" : "ファイル",
+          actionsHtml: `<div class="cs-details-actions">
+              <button type="button" class="cs-details-btn is-primary" id="cs-details-primary">${item.type === "folder" ? "開く" : "プレビュー"}</button>
+              <button type="button" class="cs-details-btn" id="cs-details-share-link">共有リンク</button>
+              ${item.type === "folder" && canUseExternalSharePaths() ? '<button type="button" class="cs-details-btn" id="cs-details-external-share">外部共有フォルダ</button>' : ""}
+            </div>`,
+        });
+        document.getElementById("cs-details-primary")?.addEventListener("click", () => {
+          if (item.type === "folder") openFolderItem(item);
+          else previewFile(item);
+        });
+        document.getElementById("cs-details-share-link")?.addEventListener("click", () => {
+          if (item.type === "file") openShareDialog([item]);
+        });
+        document.getElementById("cs-details-external-share")?.addEventListener("click", () => {
+          openExternalShareDialog({ path: item.path, existingFolder: true }).catch((err) =>
+            showToast(err.message, true)
+          );
+        });
+      }
+    }
+  }
+
+  decorateBreadcrumb();
+}
+
+function ensureTreeExpandedForPath(path) {
+  if (!path) return;
+  const parts = path.split("/").filter(Boolean);
+  let acc = "";
+  for (let i = 0; i < parts.length; i++) {
+    acc = acc ? `${acc}/${parts[i]}` : parts[i];
+    treeExpandedPaths.add(acc);
+  }
+}
+
+function buildTreeNodeHtml({
+  path,
+  label,
+  icon,
+  depth,
+  active,
+  hasChildren,
+  expanded,
+  badge,
+  dataAttrs = "",
+}) {
+  const pad = 4 + depth * 13;
+  const twisty = hasChildren
+    ? `<span class="cs-node-twisty" data-tree-toggle="${escapeHtml(path)}" role="presentation">${iconHtml(expanded ? "chevronDown" : "chevronRight", "hub-icon hub-icon--sm")}</span>`
+    : `<span class="cs-node-twisty-spacer" aria-hidden="true"></span>`;
+  const badgeHtml = badge ? `<span class="cs-node-badge">${escapeHtml(badge)}</span>` : "";
+  return `<button type="button" class="cs-node${active ? " is-active" : ""}" style="padding-left:${pad}px" data-tree-path="${escapeHtml(path)}" ${dataAttrs} title="${escapeHtml(label)}">
+    ${twisty}
+    <span class="cs-node-icon">${iconHtml(icon, "hub-icon hub-icon--sm")}</span>
+    <span class="cs-node-label">${escapeHtml(label)}</span>
+    ${badgeHtml}
+  </button>`;
+}
+
 function renderRoots() {
   const list = document.getElementById("cs-roots");
   if (!list) return;
-  list.innerHTML = roots
-    .map((root) => {
-      const isInRoot = currentPath.startsWith(root.path);
-      const isTrashForRoot = trashView && getRootPath(currentPath) === root.path;
-      const isWebSitesForRoot =
-        webSitesView && root.type === "user" && getRootPath(currentPath) === root.path;
-      const showSubRoots = isInRoot || isTrashForRoot || isWebSitesForRoot;
-      const isRootActive = !isAlternateView() && isInRoot;
-      const websitesButton =
-        showSubRoots && root.type === "user" && webPublishAccess
-          ? `<button type="button" class="cs-root-websites${isWebSitesForRoot ? " is-active" : ""}" data-root-path="${escapeHtml(root.path)}" aria-label="${escapeHtml(root.label)}の公開サイト">
-        <span class="cs-root-icon">🌐</span>
-        <span class="cs-root-label">公開サイト</span>
-      </button>`
-          : "";
-      const trashButton = showSubRoots
-        ? `<button type="button" class="cs-root-trash${isTrashForRoot ? " is-active" : ""}" data-root-path="${escapeHtml(root.path)}" aria-label="${escapeHtml(root.label)}のごみ箱">
-        <span class="cs-root-icon">🗑️</span>
-        <span class="cs-root-label">ごみ箱</span>
-      </button>`
-        : "";
-      return `
-    <div class="cs-root-group">
-      <button type="button" class="cs-root-item${isRootActive ? " is-active" : ""}" data-path="${escapeHtml(root.path)}">
-        <span class="cs-root-icon">${root.type === "user" ? "👤" : "👥"}</span>
-        <span class="cs-root-label">${escapeHtml(root.label)}</span>
-        <span class="cs-root-type">${root.type === "user" ? "個人" : "グループ"}</span>
-      </button>
-      ${websitesButton}
-      ${trashButton}
-    </div>`;
-    })
-    .join("");
 
-  list.querySelectorAll(".cs-root-item").forEach((btn) => {
+  if (currentPath) ensureTreeExpandedForPath(currentPath);
+
+  const groups = new Map();
+  for (const root of roots) {
+    const key = root.type === "user" ? "個人" : "グループ";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(root);
+  }
+
+  let html = "";
+  for (const [badge, items] of groups) {
+    html += `<div class="cs-tree-group">`;
+    for (const root of items) {
+      html += `<p class="cs-root-label"><span class="cs-root-type">${escapeHtml(badge)}</span><span class="cs-root-name">${escapeHtml(root.label)}</span></p>`;
+
+      const rootActive =
+        !isAlternateView() && (currentPath === root.path || currentPath.startsWith(`${root.path}/`));
+      const rootExpanded = treeExpandedPaths.has(root.path) || rootActive;
+      html += buildTreeNodeHtml({
+        path: root.path,
+        label: "マイファイル",
+        icon: "harddrive",
+        depth: 0,
+        active: rootActive && !trashView && !webSitesView,
+        hasChildren: true,
+        expanded: rootExpanded,
+        dataAttrs: `data-root-drive="1"`,
+      });
+
+      if (rootExpanded) {
+        const pathParts = currentPath.split("/").filter(Boolean);
+        let acc = root.path;
+        const underRoot = currentPath.startsWith(root.path);
+        if (underRoot && pathParts.length > 2) {
+          for (let i = 2; i < pathParts.length; i++) {
+            acc = `${acc}/${pathParts[i]}`;
+            const segLabel = pathParts[i];
+            const isLast = i === pathParts.length - 1;
+            const expanded = treeExpandedPaths.has(acc) || isLast;
+            const hasKids =
+              isLast && listItems.some((it) => it.type === "folder" && it.path.startsWith(`${acc}/`));
+            html += buildTreeNodeHtml({
+              path: acc,
+              label: segLabel,
+              icon: expanded ? "folderOpen" : "folder",
+              depth: i - 1,
+              active: !isAlternateView() && currentPath === acc,
+              hasChildren: hasKids || !isLast,
+              expanded,
+              badge:
+                externalShareByFolderPath.has(acc) && isLast ? "外部" : undefined,
+            });
+            if (isLast && treeExpandedPaths.has(acc)) {
+              for (const folder of listItems.filter((it) => it.type === "folder")) {
+                const childPath = folder.path;
+                html += buildTreeNodeHtml({
+                  path: childPath,
+                  label: folder.name,
+                  icon: "folder",
+                  depth: i,
+                  active: currentPath === childPath,
+                  hasChildren: false,
+                  expanded: false,
+                  badge: externalShareByFolderPath.has(childPath) ? "外部" : undefined,
+                });
+              }
+            }
+          }
+        }
+
+        if (root.type === "user" && webPublishAccess) {
+          html += buildTreeNodeHtml({
+            path: `websites:${root.path}`,
+            label: "公開サイト",
+            icon: "globe",
+            depth: 1,
+            active: webSitesView && getRootPath(currentPath) === root.path,
+            hasChildren: false,
+            expanded: false,
+            dataAttrs: `data-root-websites="${escapeHtml(root.path)}"`,
+          });
+        }
+
+        html += buildTreeNodeHtml({
+          path: `trash:${root.path}`,
+          label: "ごみ箱",
+          icon: "trash",
+          depth: 1,
+          active: trashView && getRootPath(currentPath) === root.path,
+          hasChildren: false,
+          expanded: false,
+          dataAttrs: `data-root-trash="${escapeHtml(root.path)}"`,
+        });
+      }
+    }
+    html += `</div>`;
+  }
+
+  list.innerHTML = html;
+
+  list.querySelectorAll("[data-tree-path][data-root-drive]").forEach((btn) => {
     btn.addEventListener("click", () => {
       trashView = false;
       webSitesView = false;
       currentWebSiteId = null;
       webSiteDir = "";
-      currentPath = btn.dataset.path;
+      currentPath = btn.dataset.treePath;
       selectedItems.clear();
       selectionAnchorIndex = -1;
       updateToolbarForView();
@@ -2448,17 +2729,46 @@ function renderRoots() {
     });
   });
 
-  list.querySelectorAll(".cs-root-trash").forEach((btn) => {
+  list.querySelectorAll("[data-tree-path]:not([data-root-drive]):not([data-root-trash]):not([data-root-websites])").forEach((btn) => {
     btn.addEventListener("click", () => {
-      enterTrashView(btn.dataset.rootPath);
+      trashView = false;
+      webSitesView = false;
+      currentWebSiteId = null;
+      webSiteDir = "";
+      currentPath = btn.dataset.treePath;
+      selectedItems.clear();
+      selectionAnchorIndex = -1;
+      updateToolbarForView();
+      refreshListing();
+      renderRoots();
       closeSidebarDrawer();
     });
   });
 
-  list.querySelectorAll(".cs-root-websites").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      enterWebSitesView(btn.dataset.rootPath);
+  list.querySelectorAll("[data-root-trash]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      enterTrashView(btn.dataset.rootTrash);
       closeSidebarDrawer();
+    });
+  });
+
+  list.querySelectorAll("[data-root-websites]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      enterWebSitesView(btn.dataset.rootWebsites);
+      closeSidebarDrawer();
+    });
+  });
+
+  list.querySelectorAll("[data-tree-toggle]").forEach((twisty) => {
+    twisty.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const path = twisty.dataset.treeToggle;
+      if (!path) return;
+      if (treeExpandedPaths.has(path)) treeExpandedPaths.delete(path);
+      else treeExpandedPaths.add(path);
+      renderRoots();
     });
   });
 }
@@ -2511,7 +2821,7 @@ function renderBreadcrumb() {
         }
         return `<button type="button" class="cs-crumb" data-site-id="${escapeHtml(crumb.siteId ?? "")}" data-dir="${escapeHtml(crumb.dir ?? "")}">${escapeHtml(crumb.label)}</button>`;
       })
-      .join('<span class="cs-crumb-sep">/</span>');
+      .join('<span class="cs-crumb-sep"></span>');
 
     el.querySelectorAll(".cs-crumb[data-site-id]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -2548,7 +2858,7 @@ function renderBreadcrumb() {
       (c, idx) =>
         `<button type="button" class="cs-crumb${idx === crumbs.length - 1 ? " is-current" : ""}" data-path="${escapeHtml(c.path)}">${escapeHtml(c.label)}</button>`
     )
-    .join('<span class="cs-crumb-sep">/</span>');
+    .join('<span class="cs-crumb-sep"></span>');
 
   el.querySelectorAll(".cs-crumb").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -3292,6 +3602,8 @@ async function loadDirectory() {
     if (generation === listLoadGeneration) {
       setLoading(false);
       clearFileListStatusRows();
+      syncExplorerChrome();
+      renderRoots();
     }
   }
 }
@@ -3849,6 +4161,8 @@ async function handleExternalShareSubmit() {
     if (name) payload.name = name;
 
     const result = await createExternalShare(payload);
+    await refreshExternalShareIndex();
+    renderRoots();
     const body = document.getElementById("cs-external-share-dialog-body");
     const footer = document.getElementById("cs-external-share-dialog-footer");
     const title = document.getElementById("cs-external-share-dialog-title");
@@ -4265,6 +4579,44 @@ function bindEvents() {
 async function init() {
   const ok = await checkAccess();
   if (!ok) return;
+  applyChromeIcons();
+  initExplorerShell({
+    onQuickSearch: (q) => {
+      const legacy = document.getElementById("cs-search-input");
+      if (legacy) legacy.value = q;
+      if (!q.trim() && !searchActive) return;
+      if (!q.trim()) {
+        document.getElementById("cs-search-clear")?.click();
+        return;
+      }
+      searchScope = "folder";
+      applySearch();
+    },
+    onNavBack: () => navigatePathHistory(-1),
+    onNavForward: () => navigatePathHistory(1),
+    onNavUp: () => navigateToParentFolder(),
+    onShareSelection: () => {
+      const files = getSelectedFileItems();
+      if (files.length === 0) {
+        showToast("共有するファイルを選択してください", true);
+        return;
+      }
+      openShareDialog(files);
+    },
+    onToggleDetails: () => {
+      detailsPaneOpen = !detailsPaneOpen;
+      const pane = document.getElementById("cs-details");
+      if (pane) pane.hidden = !detailsPaneOpen;
+      syncExplorerChrome();
+    },
+  });
+  document.getElementById("cs-details-toggle")?.addEventListener("click", () => {
+    detailsPaneOpen = !detailsPaneOpen;
+    const pane = document.getElementById("cs-details");
+    if (pane) pane.hidden = !detailsPaneOpen;
+    syncExplorerChrome();
+  });
+  window.addEventListener("cs-explorer-reload", () => refreshListing());
   webPublishAccess = await checkWebPublishAccess();
   loadSortPreference();
   bindEvents();
@@ -4306,6 +4658,7 @@ async function init() {
   updateToolbarForView();
   updateViewModeUi();
   await loadRoots();
+  await refreshExternalShareIndex();
 }
 
 init();
