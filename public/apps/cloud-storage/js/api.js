@@ -227,3 +227,40 @@ export async function createShortcutLink(storagePath, label) {
     }),
   });
 }
+
+/** 外部共有フォルダを作成 */
+export async function createExternalShare({ path, name, quota_bytes, label }) {
+  return apiRequest("external-share/create", {
+    method: "POST",
+    body: JSON.stringify({
+      path,
+      name,
+      quota_bytes,
+      label,
+    }),
+  });
+}
+
+/** 自分の外部共有一覧 */
+export async function listMyExternalShares(pathPrefix = "") {
+  const query = pathPrefix
+    ? `?path=${encodeURIComponent(pathPrefix)}`
+    : "";
+  return apiRequest(`external-share/mine${query}`);
+}
+
+/** 外部共有の割り当て容量を変更 */
+export async function patchExternalShareQuota(id, quota_bytes) {
+  return apiRequest("external-share/quota", {
+    method: "PATCH",
+    body: JSON.stringify({ id, quota_bytes }),
+  });
+}
+
+/** 外部共有を無効化 */
+export async function revokeExternalShare(id) {
+  return apiRequest("external-share/revoke", {
+    method: "POST",
+    body: JSON.stringify({ id }),
+  });
+}

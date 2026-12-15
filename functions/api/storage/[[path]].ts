@@ -62,6 +62,21 @@ import {
   createStorageShortcutLink,
   resolveStorageShortcutLink,
 } from "../../lib/storage/shortcut";
+import {
+  createExternalShareFolder,
+  downloadExternalShareFile,
+  getExternalShareByToken,
+  getExternalShareCreatorQuotaHint,
+  getExternalSharePublicInfo,
+  listExternalShareFiles,
+  listExternalSharesForUser,
+  loadExternalShareCreatorUser,
+  revokeExternalShareFolder,
+  updateExternalShareQuota,
+} from "../../lib/storage/external-share";
+import {
+  initiateExternalShareUpload,
+} from "../../lib/storage/upload";
 import { isRunaAttachmentStoragePath } from "../../lib/runa/attachment-path";
 import type { StorageUploadSession } from "../../lib/storage/upload";
 
@@ -179,6 +194,231 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         return jsonError(message, status);
       }
     }
+
+  const externalShareRouteHandlers: Record<string, () => Promise<Response>> = {
+    "external-share/info": async () => {
+      if (method !== "GET") return jsonError("Method Not Allowed", 405);
+      const token = new URL(request.url).searchParams.get("token") ?? "";
+      if (!token) return jsonError("トークンが必要です", 400);
+      const info = await getExternalSharePublicInfo(db, token);
+      if (!info) return jsonError("外部共有フォルダが見つかりません", 404);
+      return Response.json(info);
+    },
+    "external-share/list": async () => {
+      if (method !== "GET") return jsonError("Method Not Allowed", 405);
+      const url = new URL(request.url);
+      const token = url.searchParams.get("token") ?? "";
+      if (!token) return jsonError("トークンが必要です", 400);
+      const share = await getExternalShareByToken(db, token);
+      if (!share) return jsonError("外部共有フォルダが見つかりません", 404);
+      const offset = Number(url.searchParams.get("offset") ?? 0);
+      const limit = Number(url.searchParams.get("limit") ?? 100);
+      try {
+        const list = await listExternalShareFiles(
+          env,
+          db,
+          share,
+          Number.isFinite(offset) ? offset : 0,
+          Number.isFinite(limit) ? limit : 100
+        );
+        return Response.json(list);
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "一覧の取得に失敗しました";
+        return jsonError(message, 400);
+      }
+    },
+    "external-share/download": async () => {
+      if (method !== "GET") return jsonError("Method Not Allowed", 405);
+      const url = new URL(request.url);
+      const token = url.searchParams.get("token") ?? "";
+      const file = url.searchParams.get("file") ?? "";
+      if (!token || !file) {
+        return jsonError("トークンと file が必要です", 400);
+      }
+      try {
+        return await downloadExternalShareFile(env, db, token, file);
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "ダウンロードに失敗しました";
+        return jsonError(message, 404);
+      }
+    },
+  };
+
+  if (externalShareRouteHandlers[route]) {
+    return externalShareRouteHandlers[route]();
+  }
+
+  if (route === "external-share/upload/init" && method === "POST") {
+    const body = await request.json<{ token?: string; filename?: string; size?: number }>();
+    const token = body.token?.trim() ?? "";
+    const filename = body.filename?.trim() ?? "";
+    const size = Number(body.size);
+    if (!token || !filename || !Number.isFinite(size)) {
+      return jsonError("token, filename, size が必要です", 400);
+    }
+    const share = await getExternalShareByToken(db, token);
+    if (!share) return jsonError("外部共有フォルダが見つかりません", 404);
+    try {
+      const creator = await loadExternalShareCreatorUser(env, db, share);
+      const result = await initiateExternalShareUpload(
+        env,
+        db,
+        share,
+        creator,
+        filename,
+        size
+      );
+      return Response.json(result);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "アップロードの開始に失敗しました";
+      return jsonError(message, 400);
+    }
+  }
+
+  if (route.startsWith("external-share/upload/")) {
+    const shareToken = new URL(request.url).searchParams.get("token")?.trim() ?? "";
+    if (!shareToken) return jsonError("token が必要です", 400);
+    const share = await getExternalShareByToken(db, shareToken);
+    if (!share) return jsonError("外部共有フォルダが見つかりません", 404);
+    let creator: SessionUser;
+    try {
+      creator = await loadExternalShareCreatorUser(env, db, share);
+    } catch {
+      return jsonError("外部共有フォルダが利用できません", 503);
+    }
+
+    if (route === "external-share/upload/url" && method === "GET") {
+      if (!isR2PresignConfigured(env)) {
+        return jsonError("R2 直アップロードが設定されていません", 503);
+      }
+      const sessionId = new URL(request.url).searchParams.get("sessionId");
+      if (!sessionId) return jsonError("sessionId が必要です", 400);
+      try {
+        const result = await getSimpleUploadPresignedUrl(
+          env,
+          db,
+          creator.id,
+          sessionId,
+          share.id
+        );
+        return Response.json(result);
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "アップロード URL の取得に失敗しました";
+        return jsonError(message, 400);
+      }
+    }
+
+    if (route === "external-share/upload/part-url" && method === "GET") {
+      if (!isR2PresignConfigured(env)) {
+        return jsonError("R2 直アップロードが設定されていません", 503);
+      }
+      const url = new URL(request.url);
+      const sessionId = url.searchParams.get("sessionId");
+      const partNumber = Number(url.searchParams.get("partNumber"));
+      if (!sessionId || !Number.isInteger(partNumber) || partNumber < 1) {
+        return jsonError("sessionId と partNumber が必要です", 400);
+      }
+      try {
+        const result = await getPartUploadPresignedUrl(
+          env,
+          db,
+          creator.id,
+          sessionId,
+          partNumber,
+          share.id
+        );
+        return Response.json(result);
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "パート URL の取得に失敗しました";
+        return jsonError(message, 400);
+      }
+    }
+
+    if (route === "external-share/upload/simple" && method === "PUT") {
+      const sessionId = new URL(request.url).searchParams.get("sessionId");
+      if (!sessionId) return jsonError("sessionId が必要です", 400);
+      const body = request.body;
+      if (!body) return jsonError("リクエストボディが必要です", 400);
+      try {
+        const result = await simpleStorageUpload(
+          env,
+          db,
+          creator,
+          sessionId,
+          body,
+          undefined,
+          share.id
+        );
+        return Response.json(result);
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "アップロードに失敗しました";
+        return jsonError(message, 400);
+      }
+    }
+
+    if (route === "external-share/upload/part" && method === "PUT") {
+      const url = new URL(request.url);
+      const sessionId = url.searchParams.get("sessionId");
+      const partNumber = Number(url.searchParams.get("partNumber"));
+      if (!sessionId || !Number.isInteger(partNumber) || partNumber < 1) {
+        return jsonError("sessionId と partNumber が必要です", 400);
+      }
+      const body = request.body;
+      if (!body) return jsonError("リクエストボディが必要です", 400);
+      try {
+        const part = await uploadStoragePart(
+          env,
+          db,
+          creator.id,
+          sessionId,
+          partNumber,
+          body,
+          share.id
+        );
+        return Response.json(part);
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "パートのアップロードに失敗しました";
+        return jsonError(message, 400);
+      }
+    }
+
+    if (route === "external-share/upload/complete" && method === "POST") {
+      const body = await request.json<{ sessionId?: string; parts?: UploadedPart[] }>();
+      const sessionId = body.sessionId?.trim() ?? "";
+      if (!sessionId) return jsonError("sessionId が必要です", 400);
+      try {
+        const result = await completeStorageUpload(
+          env,
+          db,
+          creator,
+          sessionId,
+          body.parts,
+          true,
+          share.id
+        );
+        return Response.json(result);
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "アップロードの完了に失敗しました";
+        return jsonError(message, 400);
+      }
+    }
+
+    if (route === "external-share/upload/abort" && method === "POST") {
+      const body = await request.json<{ sessionId?: string }>();
+      const sessionId = body.sessionId?.trim() ?? "";
+      if (!sessionId) return jsonError("sessionId が必要です", 400);
+      await abortStorageUpload(env, db, creator.id, sessionId, share.id);
+      return Response.json({ aborted: true });
+    }
+  }
 
     if (route === "access" && method === "GET") {
       const access = await requireStorageAccess(request, env, "read");
@@ -847,6 +1087,96 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         return Response.json(result);
       } catch (error) {
         const message = error instanceof Error ? error.message : "移動に失敗しました";
+        return jsonError(message, 400);
+      }
+    }
+
+    if (route === "external-share/create" && method === "POST") {
+      const writeAccess = await requireStorageAccess(request, env, "write", storageAuthCtx);
+      if (writeAccess instanceof Response) return writeAccess;
+
+      const body = await request.json<{
+        path?: string;
+        name?: string;
+        quota_bytes?: number;
+        label?: string;
+      }>();
+      const parentPath = body.path?.trim() ?? "";
+      if (!parentPath) {
+        return jsonError("path が必要です", 400);
+      }
+
+      try {
+        const result = await createExternalShareFolder(
+          env,
+          db,
+          auth,
+          {
+            parentPath,
+            name: body.name,
+            quota_bytes: body.quota_bytes,
+            label: body.label,
+          },
+          request
+        );
+        return Response.json(result, { status: 201 });
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "外部共有フォルダの作成に失敗しました";
+        return jsonError(message, 400);
+      }
+    }
+
+    if (route === "external-share/mine" && method === "GET") {
+      const url = new URL(request.url);
+      const prefix = url.searchParams.get("path") ?? "";
+      const shares = await listExternalSharesForUser(
+        db,
+        auth.id,
+        prefix || undefined
+      );
+      const quotaHint = await getExternalShareCreatorQuotaHint(db, auth.id);
+      return Response.json({ shares, quota_hint: quotaHint });
+    }
+
+    if (route === "external-share/quota" && method === "PATCH") {
+      const writeAccess = await requireStorageAccess(request, env, "write", storageAuthCtx);
+      if (writeAccess instanceof Response) return writeAccess;
+
+      const body = await request.json<{ id?: string; quota_bytes?: number }>();
+      const id = body.id?.trim() ?? "";
+      if (!id) return jsonError("id が必要です", 400);
+
+      try {
+        const result = await updateExternalShareQuota(
+          env,
+          db,
+          auth,
+          id,
+          body.quota_bytes
+        );
+        return Response.json(result);
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "割り当て容量の変更に失敗しました";
+        return jsonError(message, 400);
+      }
+    }
+
+    if (route === "external-share/revoke" && method === "POST") {
+      const writeAccess = await requireStorageAccess(request, env, "write", storageAuthCtx);
+      if (writeAccess instanceof Response) return writeAccess;
+
+      const body = await request.json<{ id?: string }>();
+      const id = body.id?.trim() ?? "";
+      if (!id) return jsonError("id が必要です", 400);
+
+      try {
+        await revokeExternalShareFolder(env, db, auth, id);
+        return Response.json({ revoked: true });
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "外部共有の無効化に失敗しました";
         return jsonError(message, 400);
       }
     }

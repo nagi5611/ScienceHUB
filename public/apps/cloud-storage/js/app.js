@@ -2,7 +2,17 @@
  * クラウドストレージ エクスプローラー
  */
 
-import { apiRequest, createShareLink, createShortcutLink, fetchDownloadBlob, moveStorageItems } from "./api.js";
+import {
+  apiRequest,
+  createExternalShare,
+  createShareLink,
+  createShortcutLink,
+  fetchDownloadBlob,
+  listMyExternalShares,
+  moveStorageItems,
+  patchExternalShareQuota,
+  revokeExternalShare,
+} from "./api.js";
 import { redirectToLogin } from "./auth-redirect.js";
 import { resolvePreviewBlob } from "./preview-cache.js";
 import {
@@ -352,6 +362,7 @@ function updateToolbarForView() {
     "cs-mkdir-btn",
     "cs-download-btn",
     "cs-shortcut-btn",
+    "cs-external-share-btn",
     "cs-rename-btn",
     "cs-delete-btn",
     "cs-sort-field",
@@ -1363,6 +1374,9 @@ function showContextMenu(clientX, clientY, item) {
   if (item.type === "folder") {
     actions.push({ id: "open", label: "開く" });
     actions.push({ id: "shortcut", label: "ショートカットリンクを取得" });
+    if (canUseExternalSharePaths()) {
+      actions.push({ id: "external-share", label: "外部共有フォルダとして有効化" });
+    }
   } else {
     if (canPreviewFile(item)) {
       if (isOfficePreviewableFilename(item.name)) {
@@ -1694,6 +1708,9 @@ function handleContextAction(action, item) {
       break;
     case "shortcut":
       openShortcutDialogForItem(item);
+      break;
+    case "external-share":
+      openExternalShareDialog({ path: item.path, existingFolder: true });
       break;
     case "runa-ask":
       selectSingleItem(item.path);
@@ -3428,6 +3445,14 @@ function getSelectedFileItems() {
 }
 
 let shareDialogFiles = [];
+/** @type {{ mode: "create" | "manage"; path: string; folderName?: string; shareId?: string }} */
+let externalShareDialogState = { mode: "create", path: "" };
+
+function canUseExternalSharePaths() {
+  if (trashView || webSitesView) return false;
+  const parts = (currentPath ?? "").split("/").filter(Boolean);
+  return parts[0] === "u" || parts[0] === "g";
+}
 
 function closeShareDialog() {
   document.getElementById("cs-share-dialog")?.close();
@@ -3572,6 +3597,257 @@ async function handleShareCreate() {
       createBtn.textContent = "リンクを作成";
     }
   }
+}
+
+function closeExternalShareDialog() {
+  document.getElementById("cs-external-share-dialog")?.close();
+}
+
+function gbToBytes(gb) {
+  return Math.floor(Number(gb) * 1024 ** 3);
+}
+
+function bytesToGbLabel(bytes) {
+  return `${(Number(bytes) / 1024 ** 3).toFixed(2)} GB`;
+}
+
+async function openExternalShareDialog(options = {}) {
+  const dialog = document.getElementById("cs-external-share-dialog");
+  if (!dialog || !canUseExternalSharePaths()) {
+    showToast("この場所では外部共有フォルダを作成できません", true);
+    return;
+  }
+
+  const existingFolder = Boolean(options.existingFolder);
+  const targetPath = options.path?.trim() || currentPath;
+  externalShareDialogState = {
+    mode: options.manageShareId ? "manage" : "create",
+    path: targetPath,
+    folderName: options.folderName,
+    shareId: options.manageShareId,
+  };
+
+  let quotaData = { used_bytes: 0, quota_bytes: 50 * 1024 ** 3 };
+  try {
+    quotaData = await apiRequest(`quota?path=${encodeURIComponent(getRootPath(targetPath))}`);
+  } catch {
+    /* ルートクォータ取得失敗時はデフォルト */
+  }
+
+  const availableBytes = Math.max(
+    0,
+    (quotaData.quota_bytes ?? 0) - (quotaData.used_bytes ?? 0)
+  );
+  const defaultGb = Math.min(
+    10,
+    Math.max(1, Math.floor(availableBytes / 1024 ** 3))
+  );
+  const maxGb = Math.max(1, Math.floor(availableBytes / 1024 ** 3));
+
+  let activeShare = null;
+  try {
+    const mine = await listMyExternalShares(targetPath);
+    activeShare =
+      (mine.shares ?? []).find((s) => s.storage_path === targetPath) ?? null;
+  } catch {
+    /* ignore */
+  }
+
+  const body = document.getElementById("cs-external-share-dialog-body");
+  const footer = document.getElementById("cs-external-share-dialog-footer");
+  const title = document.getElementById("cs-external-share-dialog-title");
+  if (!body || !footer || !title) return;
+
+  if (activeShare) {
+    externalShareDialogState = {
+      mode: "manage",
+      path: activeShare.storage_path,
+      shareId: activeShare.id,
+    };
+    title.textContent = "外部共有フォルダの管理";
+    footer.innerHTML = `
+      <button type="button" class="cs-btn" id="cs-external-share-dialog-cancel">閉じる</button>
+      <button type="button" class="cs-btn cs-btn-danger" id="cs-external-share-revoke">無効化</button>
+      <button type="button" class="cs-btn cs-btn-primary" id="cs-external-share-dialog-submit">容量を更新</button>
+    `;
+    const usedGb = (activeShare.used_bytes / 1024 ** 3).toFixed(2);
+    const shareGb = Math.max(
+      Number(usedGb),
+      activeShare.quota_bytes / 1024 ** 3
+    );
+    body.innerHTML = `
+      <p class="cs-share-dialog-lead">匿名の利用者はリンクからファイルの一覧・ダウンロード・アップロードができます。</p>
+      <div class="cs-share-result-row">
+        <input type="text" class="cs-share-result-input" id="cs-external-share-url" readonly value="">
+        <button type="button" class="cs-btn" id="cs-external-share-copy">コピー</button>
+      </div>
+      <p class="cs-share-limit-note">使用量 ${escapeHtml(formatBytes(activeShare.used_bytes))} / ${escapeHtml(formatBytes(activeShare.quota_bytes))}</p>
+      <label class="cs-share-limit-label" for="cs-external-share-gb">割り当て容量 (GB)</label>
+      <div class="cs-share-limit-control">
+        <input type="range" id="cs-external-share-gb" min="${usedGb}" max="${Math.max(maxGb, shareGb)}" step="0.5" value="${shareGb}">
+        <output class="cs-share-limit-value" id="cs-external-share-gb-value"></output>
+      </div>
+    `;
+    const origin = window.location.origin;
+    const urlInput = document.getElementById("cs-external-share-url");
+    if (urlInput) {
+      urlInput.value = `${origin}/external-share/?t=${encodeURIComponent(activeShare.token)}`;
+    }
+  } else {
+    title.textContent = existingFolder
+      ? "このフォルダを外部共有"
+      : "外部共有フォルダを作成";
+    footer.innerHTML = `
+      <button type="button" class="cs-btn" id="cs-external-share-dialog-cancel">キャンセル</button>
+      <button type="button" class="cs-btn cs-btn-primary" id="cs-external-share-dialog-submit">作成</button>
+    `;
+    const folderField = existingFolder
+      ? `<p class="cs-share-dialog-lead">フォルダ <strong>${escapeHtml(targetPath.split("/").pop() ?? "")}</strong> を共有します（空のフォルダのみ）。</p>`
+      : `
+      <label class="cs-share-limit-label" for="cs-external-share-name">フォルダ名</label>
+      <input type="text" class="cs-input" id="cs-external-share-name" placeholder="提出用" required>
+      <p class="cs-share-limit-note">現在の場所（${escapeHtml(currentPath || targetPath)}）に作成します。</p>`;
+    body.innerHTML = `
+      ${folderField}
+      <p class="cs-share-dialog-lead">リンクを知っている人は ScienceHUB ログインなしでアップロードできます。</p>
+      <label class="cs-share-limit-label" for="cs-external-share-gb">割り当て容量 (GB)</label>
+      <div class="cs-share-limit-control">
+        <input type="range" id="cs-external-share-gb" min="1" max="${Math.max(1, maxGb)}" step="1" value="${defaultGb}">
+        <output class="cs-share-limit-value" id="cs-external-share-gb-value">${defaultGb} GB</output>
+      </div>
+      <p class="cs-share-limit-note">ストレージ残容量: 約 ${escapeHtml(bytesToGbLabel(availableBytes))}</p>
+      <label class="cs-share-limit-label" for="cs-external-share-label">表示名（任意）</label>
+      <input type="text" class="cs-input" id="cs-external-share-label" placeholder="期末レポート提出">
+    `;
+    externalShareDialogState.path = existingFolder ? targetPath : currentPath;
+    externalShareDialogState.folderName = existingFolder ? undefined : "";
+  }
+
+  const slider = document.getElementById("cs-external-share-gb");
+  const valueEl = document.getElementById("cs-external-share-gb-value");
+  const syncGb = () => {
+    if (!slider || !valueEl) return;
+    valueEl.textContent = `${slider.value} GB`;
+  };
+  slider?.addEventListener("input", syncGb);
+  syncGb();
+
+  document
+    .getElementById("cs-external-share-dialog-cancel")
+    ?.addEventListener("click", closeExternalShareDialog);
+  document.getElementById("cs-external-share-copy")?.addEventListener("click", async () => {
+    const input = document.getElementById("cs-external-share-url");
+    if (!input?.value) return;
+    try {
+      await navigator.clipboard.writeText(input.value);
+      showToast("リンクをコピーしました");
+    } catch {
+      input.select();
+      document.execCommand("copy");
+      showToast("リンクをコピーしました");
+    }
+  });
+  document
+    .getElementById("cs-external-share-revoke")
+    ?.addEventListener("click", () => {
+      handleExternalShareRevoke().catch((err) => showToast(err.message, true));
+    });
+  document
+    .getElementById("cs-external-share-dialog-submit")
+    ?.addEventListener("click", () => {
+      handleExternalShareSubmit().catch((err) => showToast(err.message, true));
+    });
+
+  if (!dialog.open) dialog.showModal();
+}
+
+async function handleExternalShareSubmit() {
+  const submitBtn = document.getElementById("cs-external-share-dialog-submit");
+  const gbInput = document.getElementById("cs-external-share-gb");
+  const quota_bytes = gbToBytes(gbInput?.value ?? 1);
+  if (!Number.isFinite(quota_bytes) || quota_bytes <= 0) {
+    showToast("割り当て容量が不正です", true);
+    return;
+  }
+
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.textContent = "処理中…";
+  }
+
+  try {
+    if (externalShareDialogState.mode === "manage" && externalShareDialogState.shareId) {
+      await patchExternalShareQuota(externalShareDialogState.shareId, quota_bytes);
+      showToast("割り当て容量を更新しました");
+      closeExternalShareDialog();
+      return;
+    }
+
+    const nameInput = document.getElementById("cs-external-share-name");
+    const labelInput = document.getElementById("cs-external-share-label");
+    const name = nameInput?.value?.trim();
+    const label = labelInput?.value?.trim();
+
+    const payload = {
+      path: externalShareDialogState.path,
+      quota_bytes,
+      label: label || undefined,
+    };
+    if (name) payload.name = name;
+
+    const result = await createExternalShare(payload);
+    const body = document.getElementById("cs-external-share-dialog-body");
+    const footer = document.getElementById("cs-external-share-dialog-footer");
+    const title = document.getElementById("cs-external-share-dialog-title");
+    if (body && footer && title) {
+      title.textContent = "外部共有リンクを作成しました";
+      footer.innerHTML = `
+        <button type="button" class="cs-btn cs-btn-primary" id="cs-external-share-dialog-done">閉じる</button>
+      `;
+      body.innerHTML = `
+        <p class="cs-share-dialog-lead">以下のリンクを共有してください。</p>
+        <div class="cs-share-result-row">
+          <input type="text" class="cs-share-result-input" id="cs-external-share-url" readonly value="${escapeHtml(result.url)}">
+          <button type="button" class="cs-btn" id="cs-external-share-copy">コピー</button>
+        </div>
+      `;
+      document
+        .getElementById("cs-external-share-dialog-done")
+        ?.addEventListener("click", closeExternalShareDialog);
+      document
+        .getElementById("cs-external-share-copy")
+        ?.addEventListener("click", async () => {
+          const input = document.getElementById("cs-external-share-url");
+          if (!input) return;
+          try {
+            await navigator.clipboard.writeText(input.value);
+            showToast("リンクをコピーしました");
+          } catch {
+            input.select();
+            document.execCommand("copy");
+            showToast("リンクをコピーしました");
+          }
+        });
+    }
+    showToast("外部共有フォルダを作成しました");
+    await loadDirectory();
+  } finally {
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.textContent =
+        externalShareDialogState.mode === "manage" ? "容量を更新" : "作成";
+    }
+  }
+}
+
+async function handleExternalShareRevoke() {
+  if (!externalShareDialogState.shareId) return;
+  if (!window.confirm("外部共有を無効化しますか？フォルダ内のファイルは残ります。")) {
+    return;
+  }
+  await revokeExternalShare(externalShareDialogState.shareId);
+  showToast("外部共有を無効化しました");
+  closeExternalShareDialog();
 }
 
 /** 選択項目からショートカット先のフォルダパスを決定 */
@@ -3941,6 +4217,20 @@ function bindEvents() {
 
   document.getElementById("cs-share-dialog-close")?.addEventListener("click", closeShareDialog);
   document.getElementById("cs-share-dialog")?.addEventListener("cancel", closeShareDialog);
+
+  document
+    .getElementById("cs-external-share-btn")
+    ?.addEventListener("click", () => {
+      openExternalShareDialog({ existingFolder: false }).catch((err) =>
+        showToast(err.message, true)
+      );
+    });
+  document
+    .getElementById("cs-external-share-dialog-close")
+    ?.addEventListener("click", closeExternalShareDialog);
+  document
+    .getElementById("cs-external-share-dialog")
+    ?.addEventListener("cancel", closeExternalShareDialog);
 
   document.getElementById("cs-shortcut-dialog-close")?.addEventListener("click", closeShortcutDialog);
   document.getElementById("cs-shortcut-dialog")?.addEventListener("cancel", closeShortcutDialog);
