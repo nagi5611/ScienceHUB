@@ -30,6 +30,7 @@ import { loadViewModeForPath, saveViewModeForPath, hasViewModeForPath } from "./
 import { clearInactiveFileListRoot } from "./list-dom.js";
 import { ICON_THUMB_MAX_EDGE } from "./media-thumb.js";
 import { createUploadProgress } from "./upload-progress.js";
+import { createDeleteProgress } from "./delete-progress.js";
 import { createDownloadProgress } from "./download-progress.js";
 import {
   classifyFile,
@@ -132,6 +133,7 @@ const SEARCH_SCOPE_LABELS = {
 };
 
 const uploadProgress = createUploadProgress();
+const deleteProgress = createDeleteProgress();
 const downloadProgress = createDownloadProgress();
 
 /** ストレージ上の1ファイルをダウンロード（行ごとの進捗表示付き） */
@@ -1992,17 +1994,68 @@ async function renameItem(item) {
 
 async function deleteItem(item) {
   if (!confirm(`「${item.name}」をごみ箱に移動しますか？`)) return;
+  await deleteItemsToTrash([{ path: item.path, item }]);
+}
+
+/** 選択項目をごみ箱へ（並列削除・進捗 UI） */
+async function deleteItemsToTrash(entries) {
+  const tasks = entries.filter((entry) => entry.item);
+  const total = tasks.length;
+  if (total === 0) return;
+
+  let done = 0;
+  const failures = [];
+  const succeededPaths = [];
+
+  deleteProgress.start(total);
+  deleteProgress.update(0, total, tasks[0]?.item?.name ?? "");
+
+  const deleteBtn = document.getElementById("cs-delete-btn");
+  const prevDeleteDisabled = deleteBtn?.disabled;
+  if (deleteBtn) deleteBtn.disabled = true;
 
   try {
-    await apiRequest("delete", {
-      method: "DELETE",
-      body: JSON.stringify({ path: item.path, type: item.type }),
+    await runParallelQueue(tasks, PARALLEL_DELETE, async ({ path, item }) => {
+      deleteProgress.update(done, total, item.name);
+      try {
+        await apiRequest("delete", {
+          method: "DELETE",
+          body: JSON.stringify({ path, type: item.type }),
+        });
+        succeededPaths.push(path);
+      } catch (err) {
+        failures.push({ name: item.name, message: err.message });
+      } finally {
+        done += 1;
+        deleteProgress.update(done, total, item.name);
+      }
     });
-    selectedItems.delete(item.path);
-    showTrashMovedToast();
-    await refreshListing();
+
+    for (const path of succeededPaths) {
+      selectedItems.delete(path);
+    }
+
+    if (failures.length === 0) {
+      showTrashMovedToast(total === 1 ? undefined : `${total} 件をごみ箱に移動しました`);
+    } else if (succeededPaths.length === 0) {
+      deleteProgress.fail();
+      showToast(failures[0]?.message ?? "削除に失敗しました", true);
+      return;
+    } else {
+      showTrashMovedToast(
+        `${succeededPaths.length} 件をごみ箱に移動、${failures.length} 件失敗`
+      );
+    }
+
+    if (succeededPaths.length > 0) {
+      await refreshListing();
+    }
+    deleteProgress.finish();
   } catch (err) {
-    showToast(err.message, true);
+    deleteProgress.fail();
+    showToast(err.message ?? "削除に失敗しました", true);
+  } finally {
+    if (deleteBtn) deleteBtn.disabled = prevDeleteDisabled ?? false;
   }
 }
 
@@ -4032,59 +4085,11 @@ async function handleDelete() {
   }
   if (!confirm(`${selectedItems.size} 件をごみ箱に移動しますか？`)) return;
 
-  const prog = document.getElementById("cs-delete-progress");
   const tasks = [...selectedItems]
     .map((path) => ({ path, item: getItemByPath(path) }))
     .filter((entry) => entry.item);
-  const total = tasks.length;
-  if (total === 0) return;
 
-  let done = 0;
-  const failures = [];
-  const succeededPaths = [];
-
-  const updateDeleteProgress = () => {
-    if (!prog) return;
-    prog.hidden = false;
-    prog.textContent = `選択ファイルを削除中… (${done}/${total})`;
-  };
-
-  try {
-    updateDeleteProgress();
-
-    await runParallelQueue(tasks, PARALLEL_DELETE, async ({ path, item }) => {
-      try {
-        await apiRequest("delete", {
-          method: "DELETE",
-          body: JSON.stringify({ path, type: item.type }),
-        });
-        succeededPaths.push(path);
-      } catch (err) {
-        failures.push({ name: item.name, message: err.message });
-      } finally {
-        done += 1;
-        updateDeleteProgress();
-      }
-    });
-
-    for (const path of succeededPaths) {
-      selectedItems.delete(path);
-    }
-
-    if (failures.length === 0) {
-      showTrashMovedToast();
-    } else if (succeededPaths.length === 0) {
-      showToast(failures[0]?.message ?? "削除に失敗しました", true);
-    } else {
-      showTrashMovedToast(`${succeededPaths.length} 件をごみ箱に移動、${failures.length} 件失敗`);
-    }
-
-    if (succeededPaths.length > 0) {
-      await refreshListing();
-    }
-  } finally {
-    if (prog) prog.hidden = true;
-  }
+  await deleteItemsToTrash(tasks);
 }
 
 function bindEvents() {
