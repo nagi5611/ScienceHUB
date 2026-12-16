@@ -484,6 +484,104 @@ export async function moveItemsWithAuth(
   return { moved };
 }
 
+/** 同一フォルダ内にファイルを複製（ユニーク名を付与） */
+export async function duplicateFileWithAuth(
+  env: Env,
+  db: D1Database,
+  user: SessionUser,
+  logicalPath: string
+): Promise<{ path: string; name: string }> {
+  const sourceAuth = await authorizeStoragePath(
+    env,
+    db,
+    user,
+    logicalPath,
+    "write",
+    false
+  );
+  if (typeof sourceAuth === "string") throw new Error(sourceAuth);
+
+  const parent = getParentRelativePath(sourceAuth.parsed.relativePath);
+  const itemName = sourceAuth.parsed.relativePath.split("/").pop() ?? "";
+  if (!itemName) throw new Error("複製元が不正です");
+
+  const targetName = await resolveUniqueFilename(
+    env,
+    sourceAuth.parsed.rootType,
+    sourceAuth.parsed.rootKey,
+    parent,
+    itemName
+  );
+  const newRelative = parent ? `${parent}/${targetName}` : targetName;
+
+  const bucket = getFiles(env);
+  const oldKey = toR2Key(
+    sourceAuth.parsed.rootType,
+    sourceAuth.parsed.rootKey,
+    sourceAuth.parsed.relativePath
+  );
+  const newKey = toR2Key(
+    sourceAuth.parsed.rootType,
+    sourceAuth.parsed.rootKey,
+    newRelative
+  );
+
+  const obj = await bucket.get(oldKey);
+  if (!obj) throw new Error("ファイルが見つかりません");
+
+  await bucket.put(newKey, obj.body, { httpMetadata: obj.httpMetadata });
+
+  const oldMetaKey = fileMetaKey(
+    sourceAuth.parsed.rootType,
+    sourceAuth.parsed.rootKey,
+    sourceAuth.parsed.relativePath
+  );
+  const newMetaKey = fileMetaKey(
+    sourceAuth.parsed.rootType,
+    sourceAuth.parsed.rootKey,
+    newRelative
+  );
+  const metaObj = await bucket.get(oldMetaKey);
+  if (metaObj) {
+    await bucket.put(newMetaKey, metaObj.body, { httpMetadata: metaObj.httpMetadata });
+  }
+
+  const root = await resolveRootFromParsed(db, sourceAuth.parsed);
+  if (root) {
+    try {
+      const meta = await getFileMeta(
+        env,
+        sourceAuth.parsed.rootType,
+        sourceAuth.parsed.rootKey,
+        sourceAuth.parsed.relativePath
+      );
+      if (meta) {
+        await upsertFileIndex(
+          db,
+          root.id,
+          buildFileIndexEntry(
+            sourceAuth.parsed.rootType,
+            sourceAuth.parsed.rootKey,
+            newRelative,
+            meta
+          )
+        );
+      }
+    } catch (err) {
+      console.error("storage file index duplicate failed:", err);
+    }
+  }
+
+  return {
+    path: buildLogicalPath(
+      sourceAuth.parsed.rootType,
+      sourceAuth.parsed.rootKey,
+      newRelative
+    ),
+    name: targetName,
+  };
+}
+
 async function resolveRootFromParsed(
   db: D1Database,
   parsed: ParsedStoragePath

@@ -206,6 +206,14 @@ export async function moveStorageItems(items, destPath) {
   });
 }
 
+/** ファイルを同じフォルダ内に複製 */
+export async function duplicateStorageFile(path) {
+  return apiRequest("duplicate", {
+    method: "POST",
+    body: JSON.stringify({ path }),
+  });
+}
+
 /** 共有リンクを作成 */
 export async function createShareLink(paths, maxDownloads = 10) {
   return apiRequest("share/create", {

@@ -1536,6 +1536,33 @@ button {
   background: var(--cs-border);
 }
 
+.cs-ctx-submenu {
+  position: relative;
+}
+
+.cs-ctx-flyout {
+  position: absolute;
+  left: calc(100% - 2px);
+  top: 0;
+  z-index: 1;
+  min-width: 180px;
+  padding: 4px;
+  background: var(--cs-bg);
+  border: 1px solid #d5dae1;
+  border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.18);
+}
+
+.cs-ctx-flyout.is-left {
+  left: auto;
+  right: calc(100% - 2px);
+}
+
+.cs-ctx-item--sub .cs-ctx-chevron {
+  margin-left: auto;
+  color: #9ca3af;
+}
+
 /* ============================================================
    ダイアログ
    ============================================================ */
