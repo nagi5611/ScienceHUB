@@ -104,7 +104,10 @@ const ICONS = {
 /** 一覧用アイコン HTML */
 export function renderFileTypeIcon(item) {
   if (item.type === "folder") {
-    return `<span class="cs-type-icon cs-type-icon--folder" data-folder-preview="${escapeAttr(item.path)}" title="フォルダ" aria-label="フォルダ">
+    const externalShare = Boolean(item.externalShare);
+    const folderClass = externalShare ? "cs-type-icon--folder-external" : "cs-type-icon--folder";
+    const folderLabel = externalShare ? "外部共有フォルダ" : "フォルダ";
+    return `<span class="cs-type-icon ${folderClass}" data-folder-preview="${escapeAttr(item.path)}" title="${folderLabel}" aria-label="${folderLabel}">
     <span class="cs-folder-preview-grid" aria-hidden="true"></span>
     <span class="cs-type-icon-graphic cs-type-icon-graphic--folder">${ICONS.folder}</span>
   </span>`;
