@@ -182,9 +182,49 @@ async function runStorageDownload(storagePath, filename, sizeBytes) {
 }
 
 const MOBILE_MEDIA = "(max-width: 768px)";
+const DETAILS_OVERLAY_MEDIA = "(max-width: 1200px)";
+const NARROW_SEARCH_MEDIA = "(max-width: 560px)";
+
+/** @type {{ used_bytes: number; quota_bytes: number }} */
+let lastQuotaSnapshot = { used_bytes: 0, quota_bytes: 0 };
 
 function isMobileLayout() {
   return window.matchMedia(MOBILE_MEDIA).matches;
+}
+
+function usesDetailsOverlay() {
+  return window.matchMedia(DETAILS_OVERLAY_MEDIA).matches;
+}
+
+function setDetailsPaneOpen(open) {
+  detailsPaneOpen = open;
+  syncDetailsPaneChrome();
+}
+
+function syncDetailsPaneChrome() {
+  const pane = document.getElementById("cs-details");
+  const backdrop = document.getElementById("cs-details-backdrop");
+  const toggle = document.getElementById("cs-details-toggle");
+  if (!pane) return;
+
+  const overlay = usesDetailsOverlay();
+  pane.classList.toggle("is-overlay", overlay && detailsPaneOpen);
+
+  if (detailsPaneOpen) {
+    pane.hidden = false;
+  } else {
+    pane.hidden = true;
+    if (!overlay) pane.classList.remove("is-overlay");
+  }
+
+  const showDetailsBackdrop = isMobileLayout() && detailsPaneOpen;
+  if (backdrop) {
+    backdrop.hidden = !showDetailsBackdrop;
+    backdrop.setAttribute("aria-hidden", showDetailsBackdrop ? "false" : "true");
+  }
+
+  toggle?.classList.toggle("is-active", detailsPaneOpen);
+  toggle?.setAttribute("aria-pressed", detailsPaneOpen ? "true" : "false");
 }
 
 function closeSidebarDrawer() {
@@ -260,7 +300,26 @@ function toggleToolbarMenu() {
 function bindMobileShellControls() {
   document.getElementById("cs-sidebar-toggle")?.addEventListener("click", toggleSidebarDrawer);
   document.getElementById("cs-drawer-backdrop")?.addEventListener("click", closeSidebarDrawer);
+  document.getElementById("cs-details-backdrop")?.addEventListener("click", () => setDetailsPaneOpen(false));
   document.getElementById("cs-toolbar-menu-backdrop")?.addEventListener("click", closeToolbarMenu);
+
+  const searchbox = document.querySelector(".cs-searchbox");
+  const quickSearch = document.getElementById("cs-search-quick");
+  searchbox?.addEventListener("click", () => {
+    if (!window.matchMedia(NARROW_SEARCH_MEDIA).matches) return;
+    searchbox.classList.add("is-open");
+    quickSearch?.focus();
+  });
+  document.addEventListener("click", (e) => {
+    if (!searchbox?.classList.contains("is-open")) return;
+    if (searchbox.contains(e.target)) return;
+    searchbox.classList.remove("is-open");
+  });
+  quickSearch?.addEventListener("blur", () => {
+    if (!window.matchMedia(NARROW_SEARCH_MEDIA).matches) return;
+    if (quickSearch.value.trim()) return;
+    searchbox?.classList.remove("is-open");
+  });
   document.getElementById("cs-toolbar-more")?.addEventListener("click", (e) => {
     e.stopPropagation();
     toggleToolbarMenu();
@@ -294,6 +353,13 @@ function bindMobileShellControls() {
   window.matchMedia(MOBILE_MEDIA).addEventListener("change", () => {
     closeSidebarDrawer();
     closeToolbarMenu();
+    syncDetailsPaneChrome();
+  });
+  window.matchMedia(DETAILS_OVERLAY_MEDIA).addEventListener("change", () => {
+    syncDetailsPaneChrome();
+  });
+  window.matchMedia(MOBILE_MEDIA).addEventListener("change", () => {
+    syncListTableGridColumns();
   });
 }
 
@@ -2349,14 +2415,18 @@ const LIST_GRID_COLS_DEFAULT =
   "36px minmax(200px, 1fr) 100px 148px 120px";
 const LIST_GRID_COLS_SEARCH =
   "36px minmax(160px, 1fr) minmax(72px, 120px) 88px 132px 96px";
+const LIST_GRID_COLS_MOBILE = "28px minmax(0, 1fr) 92px 74px";
+const LIST_GRID_COLS_MOBILE_SEARCH =
+  "28px minmax(0, 1fr) 72px 92px 74px";
 
 function syncListTableGridColumns() {
   const table = document.getElementById("cs-files-table");
   if (!table) return;
-  table.style.setProperty(
-    "--cs-list-cols",
-    searchActive ? LIST_GRID_COLS_SEARCH : LIST_GRID_COLS_DEFAULT
-  );
+  let cols = searchActive ? LIST_GRID_COLS_SEARCH : LIST_GRID_COLS_DEFAULT;
+  if (isMobileLayout()) {
+    cols = searchActive ? LIST_GRID_COLS_MOBILE_SEARCH : LIST_GRID_COLS_MOBILE;
+  }
+  table.style.setProperty("--cs-list-cols", cols);
 }
 
 function updateSearchUi() {
@@ -2770,12 +2840,14 @@ function syncExplorerChrome() {
   }
 
   const quickQuery = document.getElementById("cs-search-quick")?.value ?? "";
+  const freeBytes = Math.max(0, lastQuotaSnapshot.quota_bytes - lastQuotaSnapshot.used_bytes);
   updateStatusBar({
     total: listItems.length,
     selectedCount: selectedItems.size,
     selectedLabel: selectedBytes > 0 ? formatBytes(selectedBytes) : undefined,
     query: searchActive ? searchQuery : quickQuery,
     viewLabel: isIconViewMode() ? "大アイコン" : "詳細",
+    freeLabel: lastQuotaSnapshot.quota_bytes > 0 ? formatBytes(freeBytes) : undefined,
   });
 
   syncCmdbarMode({
@@ -2785,9 +2857,7 @@ function syncExplorerChrome() {
   });
   updateNavButtons();
 
-  const details = document.getElementById("cs-details");
-  if (details && detailsPaneOpen) {
-    details.hidden = false;
+  if (detailsPaneOpen) {
     if (selectedItems.size === 0) {
       updateDetailsPane({ empty: "項目を選ぶと、ここに詳細が表示されます" });
     } else if (selectedItems.size > 1) {
@@ -2799,6 +2869,7 @@ function syncExplorerChrome() {
       if (item) bindSelectedItemDetailsPane(item);
     }
   }
+  syncDetailsPaneChrome();
 
   decorateBreadcrumb();
 }
@@ -3365,6 +3436,10 @@ async function loadQuota() {
     const data = await apiRequest(`quota?path=${encodeURIComponent(currentPath)}`);
     const bar = document.getElementById("cs-quota-bar");
     const label = document.getElementById("cs-quota-label");
+    lastQuotaSnapshot = {
+      used_bytes: data.used_bytes ?? 0,
+      quota_bytes: data.quota_bytes ?? 0,
+    };
     applyQuotaBar(bar, data.used_bytes, data.quota_bytes);
     if (label) {
       const hasBreakdown =
@@ -3374,6 +3449,7 @@ async function loadQuota() {
         ? `${formatBytes(data.used_bytes)} / ${formatBytes(data.quota_bytes)}（個人 ${formatBytes(data.personal_used_bytes)} + 公開 ${formatBytes(data.website_used_bytes)}）`
         : `${formatBytes(data.used_bytes)} / ${formatBytes(data.quota_bytes)}`;
     }
+    syncExplorerChrome();
   } catch {
     /* ignore */
   }
@@ -4840,16 +4916,15 @@ async function init() {
       openShareDialog(files);
     },
     onToggleDetails: () => {
-      detailsPaneOpen = !detailsPaneOpen;
-      const pane = document.getElementById("cs-details");
-      if (pane) pane.hidden = !detailsPaneOpen;
+      setDetailsPaneOpen(!detailsPaneOpen);
       syncExplorerChrome();
+    },
+    onCloseDetails: () => {
+      setDetailsPaneOpen(false);
     },
   });
   document.getElementById("cs-details-toggle")?.addEventListener("click", () => {
-    detailsPaneOpen = !detailsPaneOpen;
-    const pane = document.getElementById("cs-details");
-    if (pane) pane.hidden = !detailsPaneOpen;
+    setDetailsPaneOpen(!detailsPaneOpen);
     syncExplorerChrome();
   });
   window.addEventListener("cs-explorer-reload", () => refreshListing());
@@ -4901,6 +4976,8 @@ async function init() {
   const searchPanel = document.getElementById("cs-search-panel");
   if (searchPanel) searchPanel.hidden = true;
   syncListTableGridColumns();
+  if (isMobileLayout()) detailsPaneOpen = false;
+  syncDetailsPaneChrome();
   await loadRoots();
   await refreshExternalShareIndex();
 }
