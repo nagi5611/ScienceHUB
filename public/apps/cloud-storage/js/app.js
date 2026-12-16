@@ -2569,7 +2569,8 @@ async function refreshExternalShareIndex() {
     const data = await listMyExternalShares();
     externalShareByFolderPath.clear();
     for (const share of data.shares ?? []) {
-      if (share.folder_path) externalShareByFolderPath.set(share.folder_path, share);
+      const folderPath = share.storage_path ?? share.folder_path;
+      if (folderPath) externalShareByFolderPath.set(folderPath, share);
     }
   } catch {
     /* optional */
