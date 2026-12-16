@@ -1867,6 +1867,10 @@ button {
   background: rgba(255, 255, 255, 0.24);
 }
 
+.cs-toast[hidden] {
+  display: none !important;
+}
+
 /* ドロワー */
 .cs-drawer-backdrop {
   display: none;

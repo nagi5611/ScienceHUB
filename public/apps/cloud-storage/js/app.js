@@ -154,6 +154,8 @@ const externalShareByFolderPath = new Map();
 let storageClipboard = null;
 /** @type {{ items: Array<{ path: string; type: "file" | "folder" }> } | null} */
 let pendingMovePick = null;
+/** @type {Map<string, Array<{ path: string; name: string }>>} */
+const treeFolderCache = new Map();
 
 const SEARCH_SCOPE_LABELS = {
   folder: "このフォルダ内",
@@ -399,7 +401,6 @@ function updateToolbarForView() {
     "cs-delete-btn",
     "cs-sort-field",
     "cs-sort-order",
-    "cs-search-panel",
   ];
   const trashIds = [
     "cs-trash-back-btn",
@@ -418,6 +419,9 @@ function updateToolbarForView() {
     const el = document.getElementById(id);
     if (el) el.hidden = hideExplorer;
   }
+
+  const searchPanel = document.getElementById("cs-search-panel");
+  if (searchPanel && hideExplorer) searchPanel.hidden = true;
 
   if (isWebSiteFileView()) {
     for (const id of [
@@ -2242,6 +2246,13 @@ function showToast(message, isError = false, action = null) {
   const toast = document.getElementById("cs-toast");
   if (!toast) return;
 
+  const text = String(message ?? "").trim();
+  if (!text) {
+    toast.hidden = true;
+    toast.textContent = "";
+    return;
+  }
+
   clearTimeout(showToast._timer);
   toast.classList.toggle("is-error", isError);
   toast.classList.toggle("has-action", Boolean(action));
@@ -2255,12 +2266,14 @@ function showToast(message, isError = false, action = null) {
       action.onClick();
     });
   } else {
-    toast.textContent = message;
+    toast.textContent = text;
   }
 
   toast.hidden = false;
   showToast._timer = setTimeout(() => {
     toast.hidden = true;
+    toast.textContent = "";
+    toast.innerHTML = "";
   }, action ? 8000 : 3500);
 }
 
@@ -2332,6 +2345,20 @@ function hasSearchCriteria() {
   return Boolean(searchQuery || searchUpdatedFrom || searchUpdatedTo);
 }
 
+const LIST_GRID_COLS_DEFAULT =
+  "36px minmax(200px, 1fr) 100px 148px 120px";
+const LIST_GRID_COLS_SEARCH =
+  "36px minmax(160px, 1fr) minmax(72px, 120px) 88px 132px 96px";
+
+function syncListTableGridColumns() {
+  const table = document.getElementById("cs-files-table");
+  if (!table) return;
+  table.style.setProperty(
+    "--cs-list-cols",
+    searchActive ? LIST_GRID_COLS_SEARCH : LIST_GRID_COLS_DEFAULT
+  );
+}
+
 function updateSearchUi() {
   const table = document.getElementById("cs-files-table");
   const locationTh = document.getElementById("cs-search-location-th");
@@ -2340,6 +2367,7 @@ function updateSearchUi() {
 
   table?.classList.toggle("is-search-mode", searchActive);
   if (locationTh) locationTh.hidden = !searchActive;
+  syncListTableGridColumns();
   if (clearBtn) clearBtn.hidden = !searchActive;
 
   if (statusEl) {
@@ -2556,7 +2584,8 @@ async function refreshExternalShareIndex() {
     const data = await listMyExternalShares();
     externalShareByFolderPath.clear();
     for (const share of data.shares ?? []) {
-      if (share.folder_path) externalShareByFolderPath.set(share.folder_path, share);
+      const folderPath = share.storage_path ?? share.folder_path;
+      if (folderPath) externalShareByFolderPath.set(folderPath, share);
     }
   } catch {
     /* optional */
@@ -2572,6 +2601,86 @@ function enrichItemWithExternalShare(item) {
 
 function isExternalShareFolderPath(path) {
   return Boolean(path && externalShareByFolderPath.has(path));
+}
+
+function openExternalShareFromToolbar() {
+  if (!canUseExternalSharePaths()) {
+    showToast("この場所では外部共有フォルダを作成できません", true);
+    return;
+  }
+  const selected = getSelectedStorageItems();
+  if (selected.length === 1 && selected[0].type === "folder") {
+    openExternalShareDialog({ path: selected[0].path, existingFolder: true }).catch((err) =>
+      showToast(err.message, true)
+    );
+    return;
+  }
+  if (selected.length > 1) {
+    showToast("外部共有はフォルダを1つだけ選んでください", true);
+    return;
+  }
+  openExternalShareDialog({ existingFolder: false }).catch((err) => showToast(err.message, true));
+}
+
+function rememberTreeFoldersForPath(dirPath, items) {
+  const folders = items
+    .filter((it) => it.type === "folder")
+    .map((it) => ({ path: it.path, name: it.name }));
+  treeFolderCache.set(dirPath, folders);
+}
+
+function getTreeChildFolders(parentPath) {
+  if (parentPath === currentPath) {
+    return listItems
+      .filter((it) => it.type === "folder")
+      .map((it) => ({ path: it.path, name: it.name }));
+  }
+  return treeFolderCache.get(parentPath) ?? [];
+}
+
+function treeFolderHasChildren(folderPath) {
+  const kids = getTreeChildFolders(folderPath);
+  if (kids.length > 0) return true;
+  if (folderPath === currentPath) {
+    return listItems.some((it) => it.type === "folder");
+  }
+  return !treeFolderCache.has(folderPath);
+}
+
+async function prefetchTreeFolders(dirPath) {
+  if (!dirPath || treeFolderCache.has(dirPath) || dirPath === currentPath) return;
+  try {
+    const data = await apiRequest(buildListRequestPath(dirPath, 0));
+    const items = data.items ?? [];
+    rememberTreeFoldersForPath(dirPath, items);
+  } catch {
+    treeFolderCache.set(dirPath, []);
+  }
+}
+
+function buildFolderSubtreeHtml(parentPath, depth) {
+  let html = "";
+  const children = getTreeChildFolders(parentPath);
+  for (const folder of children) {
+    const childPath = folder.path;
+    const expanded = treeExpandedPaths.has(childPath);
+    const externalShare = isExternalShareFolderPath(childPath);
+    html += buildTreeNodeHtml({
+      path: childPath,
+      label: folder.name,
+      icon: expanded ? "folderOpen" : "folder",
+      depth,
+      active: !isAlternateView() && currentPath === childPath,
+      hasChildren: treeFolderHasChildren(childPath),
+      expanded,
+      externalShare,
+      badge: externalShare ? "外部" : undefined,
+    });
+    if (expanded) {
+      html += buildFolderSubtreeHtml(childPath, depth + 1);
+    }
+  }
+  return html;
 }
 
 function recordPathHistory() {
@@ -2764,47 +2873,9 @@ function renderRoots() {
       });
 
       if (rootExpanded) {
-        const pathParts = currentPath.split("/").filter(Boolean);
-        let acc = root.path;
         const underRoot = currentPath.startsWith(root.path);
-        if (underRoot && pathParts.length > 2) {
-          for (let i = 2; i < pathParts.length; i++) {
-            acc = `${acc}/${pathParts[i]}`;
-            const segLabel = pathParts[i];
-            const isLast = i === pathParts.length - 1;
-            const expanded = treeExpandedPaths.has(acc) || isLast;
-            const hasKids =
-              isLast && listItems.some((it) => it.type === "folder" && it.path.startsWith(`${acc}/`));
-            const accExternalShare = isExternalShareFolderPath(acc);
-            html += buildTreeNodeHtml({
-              path: acc,
-              label: segLabel,
-              icon: expanded ? "folderOpen" : "folder",
-              depth: i - 1,
-              active: !isAlternateView() && currentPath === acc,
-              hasChildren: hasKids || !isLast,
-              expanded,
-              externalShare: accExternalShare,
-              badge: accExternalShare && isLast ? "外部" : undefined,
-            });
-            if (isLast && treeExpandedPaths.has(acc)) {
-              for (const folder of listItems.filter((it) => it.type === "folder")) {
-                const childPath = folder.path;
-                const childExternalShare = isExternalShareFolderPath(childPath);
-                html += buildTreeNodeHtml({
-                  path: childPath,
-                  label: folder.name,
-                  icon: "folder",
-                  depth: i,
-                  active: currentPath === childPath,
-                  hasChildren: false,
-                  expanded: false,
-                  externalShare: childExternalShare,
-                  badge: childExternalShare ? "外部" : undefined,
-                });
-              }
-            }
-          }
+        if (underRoot && !trashView && !webSitesView) {
+          html += buildFolderSubtreeHtml(root.path, 1);
         }
 
         if (root.type === "user" && webPublishAccess) {
@@ -2890,12 +2961,17 @@ function renderRoots() {
   });
 
   list.querySelectorAll("[data-tree-toggle]").forEach((twisty) => {
-    twisty.addEventListener("click", (e) => {
+    twisty.addEventListener("click", async (e) => {
       e.stopPropagation();
       const path = twisty.dataset.treeToggle;
       if (!path) return;
-      if (treeExpandedPaths.has(path)) treeExpandedPaths.delete(path);
-      else treeExpandedPaths.add(path);
+      const willExpand = !treeExpandedPaths.has(path);
+      if (willExpand) {
+        await prefetchTreeFolders(path);
+        treeExpandedPaths.add(path);
+      } else {
+        treeExpandedPaths.delete(path);
+      }
       renderRoots();
     });
   });
@@ -3722,6 +3798,13 @@ async function loadDirectory() {
     }
   } finally {
     if (generation === listLoadGeneration) {
+      rememberTreeFoldersForPath(pathSnapshot, listItems);
+      const driveRoot = getRootPath(pathSnapshot);
+      if (driveRoot && driveRoot !== pathSnapshot && !treeFolderCache.has(driveRoot)) {
+        void prefetchTreeFolders(driveRoot).then(() => {
+          if (generation === listLoadGeneration && currentPath === pathSnapshot) renderRoots();
+        });
+      }
       setLoading(false);
       clearFileListStatusRows();
       syncExplorerChrome();
@@ -4661,12 +4744,9 @@ function bindEvents() {
   document.getElementById("cs-share-dialog")?.addEventListener("cancel", closeShareDialog);
 
   document
-    .getElementById("cs-external-share-btn")
-    ?.addEventListener("click", () => {
-      openExternalShareDialog({ existingFolder: false }).catch((err) =>
-        showToast(err.message, true)
-      );
-    });
+  document.getElementById("cs-external-share-btn")?.addEventListener("click", () => {
+    openExternalShareFromToolbar();
+  });
   document
     .getElementById("cs-external-share-dialog-close")
     ?.addEventListener("click", closeExternalShareDialog);
@@ -4741,9 +4821,20 @@ async function init() {
     onNavForward: () => navigatePathHistory(1),
     onNavUp: () => navigateToParentFolder(),
     onShareSelection: () => {
+      const selected = getSelectedStorageItems();
+      if (selected.length === 1 && selected[0].type === "folder") {
+        openExternalShareDialog({ path: selected[0].path, existingFolder: true }).catch((err) =>
+          showToast(err.message, true)
+        );
+        return;
+      }
       const files = getSelectedFileItems();
       if (files.length === 0) {
-        showToast("共有するファイルを選択してください", true);
+        if (selected.length > 1) {
+          showToast("ファイルを選ぶか、フォルダは1つだけ選んで共有してください", true);
+        } else {
+          showToast("共有するファイルを選択してください", true);
+        }
         return;
       }
       openShareDialog(files);
@@ -4802,6 +4893,14 @@ async function init() {
   updateSortUi();
   updateToolbarForView();
   updateViewModeUi();
+  const toast = document.getElementById("cs-toast");
+  if (toast) {
+    toast.hidden = true;
+    toast.textContent = "";
+  }
+  const searchPanel = document.getElementById("cs-search-panel");
+  if (searchPanel) searchPanel.hidden = true;
+  syncListTableGridColumns();
   await loadRoots();
   await refreshExternalShareIndex();
 }
