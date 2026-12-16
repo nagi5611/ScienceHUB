@@ -1361,10 +1361,11 @@ function openPropertiesForCurrentFolder() {
 }
 
 function buildDetailsPayload(item) {
+  const displayItem = enrichItemWithExternalShare(item);
   const isFolder = item.type === "folder";
   const canPreview = !isFolder && canPreviewFile(item);
   return {
-    heroHtml: renderFileTypeIcon(item),
+    heroHtml: renderFileTypeIcon(displayItem),
     name: item.name,
     typeLabel: getItemTypeLabel(item),
     sizeLabel: isFolder ? "—" : formatBytes(item.sizeBytes),
@@ -2562,6 +2563,17 @@ async function refreshExternalShareIndex() {
   }
 }
 
+/** 外部共有フォルダなら一覧・詳細用のフラグを付与 */
+function enrichItemWithExternalShare(item) {
+  if (!item || item.type !== "folder") return item;
+  if (!externalShareByFolderPath.has(item.path)) return item;
+  return { ...item, externalShare: true };
+}
+
+function isExternalShareFolderPath(path) {
+  return Boolean(path && externalShareByFolderPath.has(path));
+}
+
 function recordPathHistory() {
   if (trashView || webSitesView || searchActive || !currentPath) {
     updateNavButtons();
@@ -2701,6 +2713,7 @@ function buildTreeNodeHtml({
   hasChildren,
   expanded,
   badge,
+  externalShare = false,
   dataAttrs = "",
 }) {
   const pad = 4 + depth * 13;
@@ -2708,7 +2721,8 @@ function buildTreeNodeHtml({
     ? `<span class="cs-node-twisty" data-tree-toggle="${escapeHtml(path)}" role="presentation">${iconHtml(expanded ? "chevronDown" : "chevronRight", "hub-icon hub-icon--sm")}</span>`
     : `<span class="cs-node-twisty-spacer" aria-hidden="true"></span>`;
   const badgeHtml = badge ? `<span class="cs-node-badge">${escapeHtml(badge)}</span>` : "";
-  return `<button type="button" class="cs-node${active ? " is-active" : ""}" style="padding-left:${pad}px" data-tree-path="${escapeHtml(path)}" ${dataAttrs} title="${escapeHtml(label)}">
+  const externalClass = externalShare ? " cs-node--external-share" : "";
+  return `<button type="button" class="cs-node${active ? " is-active" : ""}${externalClass}" style="padding-left:${pad}px" data-tree-path="${escapeHtml(path)}" ${dataAttrs} title="${escapeHtml(label)}">
     ${twisty}
     <span class="cs-node-icon">${iconHtml(icon, "hub-icon hub-icon--sm")}</span>
     <span class="cs-node-label">${escapeHtml(label)}</span>
@@ -2761,6 +2775,7 @@ function renderRoots() {
             const expanded = treeExpandedPaths.has(acc) || isLast;
             const hasKids =
               isLast && listItems.some((it) => it.type === "folder" && it.path.startsWith(`${acc}/`));
+            const accExternalShare = isExternalShareFolderPath(acc);
             html += buildTreeNodeHtml({
               path: acc,
               label: segLabel,
@@ -2769,12 +2784,13 @@ function renderRoots() {
               active: !isAlternateView() && currentPath === acc,
               hasChildren: hasKids || !isLast,
               expanded,
-              badge:
-                externalShareByFolderPath.has(acc) && isLast ? "外部" : undefined,
+              externalShare: accExternalShare,
+              badge: accExternalShare && isLast ? "外部" : undefined,
             });
             if (isLast && treeExpandedPaths.has(acc)) {
               for (const folder of listItems.filter((it) => it.type === "folder")) {
                 const childPath = folder.path;
+                const childExternalShare = isExternalShareFolderPath(childPath);
                 html += buildTreeNodeHtml({
                   path: childPath,
                   label: folder.name,
@@ -2783,7 +2799,8 @@ function renderRoots() {
                   active: currentPath === childPath,
                   hasChildren: false,
                   expanded: false,
-                  badge: externalShareByFolderPath.has(childPath) ? "外部" : undefined,
+                  externalShare: childExternalShare,
+                  badge: childExternalShare ? "外部" : undefined,
                 });
               }
             }
@@ -2986,13 +3003,14 @@ function renderBreadcrumb() {
 }
 
 function buildFileRowHtml(item) {
+  const displayItem = enrichItemWithExternalShare(item);
   const selected = selectedItems.has(item.path);
   const locationCell = searchActive
     ? `<td class="cs-file-location" title="${escapeHtml(item.location ?? "/")}">${escapeHtml(item.location ?? "/")}</td>`
     : "";
   return `<tr class="cs-file-entry cs-file-row cs-file-row--appear${selected ? " is-selected" : ""}" data-path="${escapeHtml(item.path)}" data-type="${item.type}">
     <td><input type="checkbox" class="cs-select" ${selected ? "checked" : ""} aria-label="選択"></td>
-    <td><span class="cs-file-name-cell">${renderFileTypeIcon(item)}<span class="cs-file-name">${escapeHtml(item.name)}</span></span></td>
+    <td><span class="cs-file-name-cell">${renderFileTypeIcon(displayItem)}<span class="cs-file-name">${escapeHtml(item.name)}</span></span></td>
     ${locationCell}
     <td>${item.type === "folder" ? "—" : formatBytes(item.sizeBytes)}</td>
     <td>${formatDate(item.updatedAt)}</td>
@@ -3001,6 +3019,7 @@ function buildFileRowHtml(item) {
 }
 
 function buildFileIconTileHtml(item) {
+  const displayItem = enrichItemWithExternalShare(item);
   const selected = selectedItems.has(item.path);
   const locationMeta =
     searchActive && item.location
@@ -3010,7 +3029,7 @@ function buildFileIconTileHtml(item) {
     <label class="cs-icon-tile-check">
       <input type="checkbox" class="cs-select" ${selected ? "checked" : ""} aria-label="${escapeHtml(item.name)} を選択">
     </label>
-    <div class="cs-icon-tile-preview">${renderFileTypeIcon(item)}</div>
+    <div class="cs-icon-tile-preview">${renderFileTypeIcon(displayItem)}</div>
     <p class="cs-icon-tile-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</p>
     ${locationMeta}
   </div>`;
@@ -4266,6 +4285,7 @@ async function handleExternalShareSubmit() {
     const result = await createExternalShare(payload);
     await refreshExternalShareIndex();
     renderRoots();
+    renderFileList();
     const body = document.getElementById("cs-external-share-dialog-body");
     const footer = document.getElementById("cs-external-share-dialog-footer");
     const title = document.getElementById("cs-external-share-dialog-title");
