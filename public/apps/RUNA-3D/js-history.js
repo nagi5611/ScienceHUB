@@ -9,6 +9,10 @@
     list: $('#railList'),
     search: $('#railSearch'),
     filters: $('#railFilters'),
+    filterDrop: $('#railFilterDrop'),
+    filterTrigger: $('#railFilterTrigger'),
+    filterMenu: $('#railFilterMenu'),
+    filterLabel: $('#railFilterLabel'),
     count: $('#railCount'),
     cntAll: $('#cntAll'),
   };
@@ -17,6 +21,13 @@
   const MODE_TAG = { print: 'プリント', lowpoly: 'ローポリ', ugc: 'UGC' };
   /** サーバー未保存の「新しい生成」用プレースホルダ ID */
   const DRAFT_JOB_ID = '__draft_new__';
+  const FILTER_LABEL = {
+    all: 'すべて',
+    print: 'プリント',
+    lowpoly: 'ローポリ',
+    ugc: 'UGC',
+    fail: '失敗',
+  };
 
   let jobs = [];
   let filter = 'all';
@@ -139,11 +150,43 @@
     return html;
   }
 
+  function syncFilterUi() {
+    const label = FILTER_LABEL[filter] || FILTER_LABEL.all;
+    if (el.filterLabel) el.filterLabel.textContent = label;
+    $$('[data-filter]', el.filterMenu || el.filters).forEach((opt) => {
+      const key = opt.getAttribute('data-filter') || 'all';
+      const on = key === filter;
+      opt.classList.toggle('on', on);
+      opt.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+  }
+
+  function closeFilterMenu() {
+    if (!el.filterMenu || !el.filterTrigger) return;
+    el.filterMenu.hidden = true;
+    el.filterDrop?.classList.remove('open');
+    el.filterTrigger.setAttribute('aria-expanded', 'false');
+  }
+
+  function openFilterMenu() {
+    if (!el.filterMenu || !el.filterTrigger) return;
+    el.filterMenu.hidden = false;
+    el.filterDrop?.classList.add('open');
+    el.filterTrigger.setAttribute('aria-expanded', 'true');
+  }
+
+  function setFilter(next) {
+    filter = next && Object.hasOwn(FILTER_LABEL, next) ? next : 'all';
+    syncFilterUi();
+    render();
+  }
+
   function render() {
     const visible = jobs.filter((j) => matchesFilter(j) && matchesQuery(j));
 
     el.count.textContent = String(jobs.filter((j) => j.status === 'succeeded').length);
     if (el.cntAll) el.cntAll.textContent = String(jobs.length);
+    syncFilterUi();
 
     const parts = [];
     if (draftActive) {
@@ -350,9 +393,15 @@
     else if (act === 'delete') void handleDelete(id);
   });
 
-  document.addEventListener('click', () => hideContextMenu());
+  document.addEventListener('click', (e) => {
+    hideContextMenu();
+    if (el.filterDrop && !el.filterDrop.contains(e.target)) closeFilterMenu();
+  });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') hideContextMenu();
+    if (e.key === 'Escape') {
+      hideContextMenu();
+      closeFilterMenu();
+    }
   });
   window.addEventListener('scroll', () => hideContextMenu(), true);
 
@@ -384,16 +433,18 @@
     render();
   });
 
-  el.filters?.addEventListener('click', (e) => {
-    const chip = e.target.closest('[data-filter]');
-    if (!chip || chip.disabled) return;
-    filter = chip.getAttribute('data-filter') || 'all';
-    $$('.fchip', el.filters).forEach((c) => {
-      const on = c === chip;
-      c.classList.toggle('on', on);
-      c.setAttribute('aria-selected', on ? 'true' : 'false');
-    });
-    render();
+  el.filterTrigger?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (el.filterMenu?.hidden) openFilterMenu();
+    else closeFilterMenu();
+  });
+
+  el.filterMenu?.addEventListener('click', (e) => {
+    const opt = e.target.closest('[data-filter]');
+    if (!opt || opt.disabled) return;
+    e.stopPropagation();
+    setFilter(opt.getAttribute('data-filter') || 'all');
+    closeFilterMenu();
   });
 
   window.Runa3dHistory = { refresh, setActive, beginDraft, clearDraft };

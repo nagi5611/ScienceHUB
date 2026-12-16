@@ -16,6 +16,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/css/mobile-shell.css">
   <link rel="stylesheet" href="/css/apps/cloud-storage.css">
+  <link rel="stylesheet" href="/css/apps/cloud-storage-legacy.css">
   <link rel="stylesheet" href="/css/hub-icons.css">
   <link rel="stylesheet" href="/css/runa-panel.css">
   <link
@@ -52,12 +53,12 @@
     <a href="/">ダッシュボードに戻る</a>
   </div>
 
-  <div id="cs-app" hidden>
-    <div id="cs-drawer-backdrop" class="app-drawer-backdrop cs-drawer-backdrop" hidden aria-hidden="true"></div>
+  <div id="cs-app" class="cs-app" hidden>
+    <div id="cs-drawer-backdrop" class="cs-drawer-backdrop" hidden aria-hidden="true"></div>
 
     <header class="cs-header">
-      <button type="button" class="cs-sidebar-toggle app-touch-target" id="cs-sidebar-toggle" aria-label="場所メニューを開く" aria-expanded="false" aria-controls="cs-sidebar">☰</button>
-      <a href="/" class="cs-back" aria-label="ダッシュボードに戻る"><span class="cs-back-full">← ダッシュボード</span><span class="cs-back-short" aria-hidden="true">←</span></a>
+      <button type="button" class="cs-sidebar-toggle app-touch-target" id="cs-sidebar-toggle" aria-label="場所メニューを開く" aria-expanded="false" aria-controls="cs-sidebar"></button>
+      <a href="/" class="cs-back" aria-label="ダッシュボードに戻る"><span class="cs-back-text cs-back-full">ダッシュボード</span><span class="cs-back-short" aria-hidden="true">←</span></a>
       <h1 class="cs-title">クラウドストレージ</h1>
       <div class="cs-quota" id="cs-quota">
         <div class="cs-quota-track"><div class="cs-quota-bar" id="cs-quota-bar"></div></div>
@@ -65,51 +66,57 @@
       </div>
     </header>
 
+    <div class="cs-addressrow" id="cs-addressrow">
+      <div class="cs-navicons">
+        <button type="button" class="cs-navbtn" id="cs-nav-back" aria-label="戻る" title="戻る" disabled></button>
+        <button type="button" class="cs-navbtn" id="cs-nav-forward" aria-label="進む" title="進む" disabled></button>
+        <button type="button" class="cs-navbtn" id="cs-nav-up" aria-label="上へ" title="上へ" disabled></button>
+      </div>
+      <nav class="cs-addressbar" id="cs-breadcrumb" aria-label="パス"></nav>
+      <div class="cs-searchbox">
+        <input type="search" id="cs-search-quick" placeholder="検索" aria-label="このフォルダー内を検索" autocomplete="off">
+        <button type="button" class="cs-search-clear" id="cs-search-quick-clear" hidden aria-label="検索を解除"></button>
+      </div>
+    </div>
+
+    <div class="cs-cmdbar" id="cs-cmdbar" aria-label="コマンドバー"></div>
+
+    <div id="cs-legacy-toolbar" aria-hidden="true">
+      <button type="button" id="cs-upload-btn">アップロード</button>
+      <button type="button" id="cs-mkdir-btn">新規フォルダ</button>
+      <button type="button" id="cs-download-btn">ダウンロード</button>
+      <button type="button" id="cs-delete-btn">削除</button>
+      <button type="button" id="cs-trash-back-btn" hidden>戻る</button>
+      <button type="button" id="cs-trash-restore-btn" hidden>復元</button>
+      <button type="button" id="cs-trash-purge-btn" hidden>削除</button>
+      <button type="button" id="cs-trash-empty-btn" hidden>空にする</button>
+      <button type="button" id="cs-websites-back-btn" hidden>戻る</button>
+      <button type="button" id="cs-websites-open-app-btn" hidden>公開アプリ</button>
+      <button type="button" id="cs-websites-open-url-btn" hidden>公開URL</button>
+      <button type="button" id="cs-upload-folder-btn">フォルダをアップロード</button>
+      <button type="button" id="cs-shortcut-btn">ショートカット</button>
+      <button type="button" id="cs-external-share-btn">外部共有フォルダ</button>
+      <button type="button" id="cs-agent-btn">AI</button>
+      <button type="button" id="cs-rename-btn">リネーム</button>
+      <select id="cs-sort-field" aria-label="並び替え">
+        <option value="name">名前</option>
+        <option value="updatedAt">更新日時</option>
+        <option value="createdAt">作成日時</option>
+        <option value="createdBy">作成者</option>
+        <option value="size">サイズ</option>
+      </select>
+      <button type="button" id="cs-sort-order">昇順</button>
+      <input type="file" id="cs-upload-input" multiple hidden>
+      <input type="file" id="cs-upload-folder-input" webkitdirectory directory multiple hidden>
+    </div>
+
     <div class="cs-layout" id="cs-main">
-      <aside class="cs-sidebar" id="cs-sidebar" aria-label="ルート一覧">
-        <h2 class="cs-sidebar-title">場所</h2>
-        <div id="cs-roots" class="cs-roots"></div>
+      <aside class="cs-sidebar" id="cs-sidebar" aria-label="場所">
+        <div class="cs-sidebar-head">場所</div>
+        <nav id="cs-roots" class="cs-tree"></nav>
       </aside>
 
       <main class="cs-main" id="cs-drop-zone">
-        <div class="cs-toolbar">
-          <div class="cs-toolbar-primary">
-            <button type="button" class="cs-btn cs-btn-primary" id="cs-upload-btn">アップロード</button>
-            <button type="button" class="cs-btn" id="cs-mkdir-btn">新規フォルダ</button>
-            <button type="button" class="cs-btn" id="cs-download-btn">ダウンロード</button>
-            <button type="button" class="cs-btn cs-btn-danger" id="cs-delete-btn">削除</button>
-            <button type="button" class="cs-btn" id="cs-trash-back-btn" hidden>← ファイル一覧</button>
-            <button type="button" class="cs-btn cs-btn-primary" id="cs-trash-restore-btn" hidden>復元</button>
-            <button type="button" class="cs-btn cs-btn-danger" id="cs-trash-purge-btn" hidden>完全削除</button>
-            <button type="button" class="cs-btn cs-btn-danger" id="cs-trash-empty-btn" hidden>ごみ箱を空にする</button>
-            <button type="button" class="cs-btn" id="cs-websites-back-btn" hidden>← 戻る</button>
-            <button type="button" class="cs-btn" id="cs-websites-open-app-btn" hidden>ウェブサイト公開アプリ</button>
-            <button type="button" class="cs-btn" id="cs-websites-open-url-btn" hidden>公開URLを開く</button>
-          </div>
-          <div class="cs-toolbar-overflow" id="cs-toolbar-overflow">
-            <button type="button" class="cs-btn cs-toolbar-more-btn" id="cs-toolbar-more" aria-haspopup="true" aria-expanded="false" aria-controls="cs-toolbar-menu">その他 ▾</button>
-            <div class="cs-toolbar-menu-backdrop" id="cs-toolbar-menu-backdrop" hidden aria-hidden="true"></div>
-            <div class="cs-toolbar-menu app-overflow-menu" id="cs-toolbar-menu" role="menu" hidden>
-              <button type="button" class="cs-btn" id="cs-upload-folder-btn">フォルダをアップロード</button>
-              <button type="button" class="cs-btn" id="cs-shortcut-btn">ショートカットリンク</button>
-              <button type="button" class="cs-btn" id="cs-agent-btn">AI エージェント連携</button>
-              <button type="button" class="cs-btn" id="cs-rename-btn">リネーム</button>
-              <div class="cs-sort-controls">
-                <label class="cs-sort-label" for="cs-sort-field">並び替え</label>
-                <select id="cs-sort-field" class="cs-sort-select" aria-label="並び替え項目">
-                  <option value="name">名前</option>
-                  <option value="updatedAt">更新日時</option>
-                  <option value="createdAt">作成日時</option>
-                  <option value="createdBy">作成者</option>
-                  <option value="size">サイズ</option>
-                </select>
-                <button type="button" class="cs-btn cs-sort-order-btn" id="cs-sort-order">昇順</button>
-              </div>
-            </div>
-          </div>
-          <input type="file" id="cs-upload-input" multiple hidden>
-          <input type="file" id="cs-upload-folder-input" webkitdirectory directory multiple hidden>
-        </div>
 
         <div class="cs-upload-banner" id="cs-upload-banner" hidden>
           <div class="cs-upload-banner-track" aria-hidden="true">
@@ -128,10 +135,15 @@
           </div>
           <p class="cs-trash-status-note">90日経過または50GB超過で自動削除</p>
         </div>
-        <p class="cs-upload-progress" id="cs-delete-progress" hidden role="status"></p>
-        <nav class="cs-breadcrumb" id="cs-breadcrumb" aria-label="パス"></nav>
+        <div class="cs-delete-banner" id="cs-delete-banner" hidden role="status" aria-live="polite">
+          <div class="cs-delete-banner-track" aria-hidden="true">
+            <div class="cs-delete-banner-bar" id="cs-delete-banner-bar"></div>
+          </div>
+          <p class="cs-delete-banner-label" id="cs-delete-banner-label">ごみ箱に移動中…</p>
+        </div>
+        <p class="cs-upload-progress" id="cs-delete-progress" hidden aria-hidden="true"></p>
 
-        <section class="cs-search-panel" id="cs-search-panel" aria-label="ファイル検索">
+        <section class="cs-search-panel" id="cs-search-panel" aria-label="ファイル検索" hidden>
           <div class="cs-search-main">
             <label class="cs-search-label" for="cs-search-input">検索</label>
             <input type="search" id="cs-search-input" class="cs-search-input" placeholder="ファイル名" autocomplete="off">
@@ -152,19 +164,20 @@
           <p class="cs-search-hint" id="cs-search-status" hidden></p>
         </section>
 
-        <div class="cs-table-wrap" id="cs-table-wrap">
-          <div class="cs-list-toolbar">
-            <div class="cs-view-mode" id="cs-view-mode" role="group" aria-label="表示モード">
-              <button type="button" class="cs-view-mode-btn is-active" data-view-mode="list" id="cs-view-mode-list" aria-pressed="true" title="一覧表示">
-                <span class="cs-view-mode-icon" aria-hidden="true">☰</span>
-                <span class="cs-view-mode-label">一覧</span>
-              </button>
-              <button type="button" class="cs-view-mode-btn" data-view-mode="icons" id="cs-view-mode-icons" aria-pressed="false" title="大アイコン表示">
-                <span class="cs-view-mode-icon" aria-hidden="true">▦</span>
-                <span class="cs-view-mode-label">大アイコン</span>
-              </button>
+        <span id="cs-list-folder-title" class="cs-visually-hidden" aria-live="polite"></span>
+        <div class="cs-list-head" id="cs-list-head">
+          <div class="cs-list-head-bar">
+            <span class="cs-list-count" id="cs-list-count"><strong id="cs-list-folder-name">—</strong><span aria-hidden="true"> · </span><span id="cs-list-item-count">0</span> 項目</span>
+            <span class="cs-list-head-spacer"></span>
+            <div class="cs-viewseg" id="cs-view-mode" role="group" aria-label="表示モード">
+              <button type="button" class="is-active" data-view-mode="list" id="cs-view-mode-list" aria-pressed="true" title="詳細" aria-label="詳細"></button>
+              <button type="button" data-view-mode="icons" id="cs-view-mode-icons" aria-pressed="false" title="大アイコン" aria-label="大アイコン"></button>
             </div>
+            <button type="button" class="cs-iconbtn" id="cs-details-toggle" aria-label="詳細ウィンドウ" title="詳細ウィンドウ"></button>
           </div>
+        </div>
+
+        <div class="cs-tablewrap" id="cs-table-wrap">
           <div class="cs-marquee" id="cs-marquee" hidden></div>
           <table class="cs-table" id="cs-files-table">
             <thead>
@@ -180,17 +193,48 @@
             <tbody id="cs-files-body"></tbody>
           </table>
           <div class="cs-icon-grid" id="cs-icon-grid" hidden></div>
+          <div class="cs-delete-overlay" id="cs-delete-overlay" hidden>
+            <div class="cs-delete-overlay-card">
+              <span class="cs-delete-spinner" aria-hidden="true"></span>
+              <p class="cs-delete-overlay-label" id="cs-delete-overlay-label">ごみ箱に移動中…</p>
+              <p class="cs-delete-overlay-detail" id="cs-delete-overlay-detail"></p>
+            </div>
+          </div>
         </div>
       </main>
+
+      <aside class="cs-details" id="cs-details" hidden aria-label="詳細">
+        <div class="cs-details-head">
+          <h2 class="cs-details-title">詳細</h2>
+          <button type="button" class="cs-iconbtn" id="cs-details-close" aria-label="詳細を閉じる"></button>
+        </div>
+        <div class="cs-details-body" id="cs-details-body">
+          <div class="cs-details-empty">
+            <span>項目を選ぶと、ここに詳細が表示されます</span>
+          </div>
+        </div>
+      </aside>
     </div>
+
+    <footer class="cs-status" id="cs-status" aria-live="polite">
+      <span class="cs-status-item"><span class="cs-status-strong" id="cs-status-total">0</span> 項目</span>
+    </footer>
   </div>
 
   <div class="cs-toast" id="cs-toast" hidden role="status"></div>
 
-  <div id="cs-context-menu" class="cs-context-menu" hidden role="menu" aria-label="ファイルメニュー">
-    <p class="cs-context-menu-title" id="cs-context-menu-title"></p>
-    <div class="cs-context-menu-items" id="cs-context-menu-items"></div>
-  </div>
+  <div id="cs-context-menu" class="cs-ctx" hidden role="menu" aria-label="ファイルメニュー"></div>
+
+  <dialog class="cs-upload-dialog" id="cs-properties-dialog">
+    <header class="cs-upload-dialog-header">
+      <h2 class="cs-upload-dialog-title">プロパティ</h2>
+      <button type="button" class="cs-preview-close" id="cs-properties-dialog-close" aria-label="閉じる">✕</button>
+    </header>
+    <div class="cs-upload-dialog-body" id="cs-properties-dialog-body"></div>
+    <footer class="cs-upload-dialog-footer">
+      <button type="button" class="cs-btn cs-btn-primary" id="cs-properties-dialog-ok">OK</button>
+    </footer>
+  </dialog>
 
   <dialog class="cs-preview-dialog" id="cs-preview-dialog">
     <header class="cs-preview-header">
@@ -232,6 +276,18 @@
     <footer class="cs-upload-dialog-footer" id="cs-share-dialog-footer">
       <button type="button" class="cs-btn" id="cs-share-dialog-cancel">キャンセル</button>
       <button type="button" class="cs-btn cs-btn-primary" id="cs-share-dialog-create">リンクを作成</button>
+    </footer>
+  </dialog>
+
+  <dialog class="cs-upload-dialog" id="cs-external-share-dialog">
+    <header class="cs-upload-dialog-header">
+      <h2 class="cs-upload-dialog-title" id="cs-external-share-dialog-title">外部共有フォルダ</h2>
+      <button type="button" class="cs-preview-close" id="cs-external-share-dialog-close" aria-label="閉じる">✕</button>
+    </header>
+    <div class="cs-upload-dialog-body" id="cs-external-share-dialog-body"></div>
+    <footer class="cs-upload-dialog-footer" id="cs-external-share-dialog-footer">
+      <button type="button" class="cs-btn" id="cs-external-share-dialog-cancel">キャンセル</button>
+      <button type="button" class="cs-btn cs-btn-primary" id="cs-external-share-dialog-submit">作成</button>
     </footer>
   </dialog>
 

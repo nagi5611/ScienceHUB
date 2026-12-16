@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/favicon-32.png" sizes="32x32" type="image/png">
+  <meta name="theme-color" content="#f38020">
+  <title>外部共有フォルダ — ScienceHUB</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/share.css">
+  <link rel="stylesheet" href="/external-share/external-share.css">
+</head>
+<body class="share-body">
+  <main class="share-page" id="ext-share-page">
+    <header class="share-header">
+      <p class="share-brand">ScienceHUB</p>
+      <h1 class="share-title">外部共有フォルダ</h1>
+    </header>
+
+    <div class="share-card" id="ext-share-loading" role="status">
+      <p>読み込み中…</p>
+    </div>
+
+    <div class="share-card share-card--error" id="ext-share-error" hidden>
+      <p class="share-error-text" id="ext-share-error-text"></p>
+    </div>
+
+    <div class="share-card" id="ext-share-content" hidden>
+      <p class="share-meta" id="ext-share-meta"></p>
+      <div class="ext-share-quota" id="ext-share-quota" role="progressbar" aria-valuemin="0" aria-valuemax="100">
+        <div class="ext-share-quota-track">
+          <div class="ext-share-quota-bar" id="ext-share-quota-bar"></div>
+        </div>
+        <p class="ext-share-quota-label" id="ext-share-quota-label"></p>
+      </div>
+
+      <div class="ext-upload-banner" id="ext-upload-banner" hidden>
+        <div class="ext-upload-banner-track" aria-hidden="true">
+          <div class="ext-upload-banner-bar" id="ext-upload-banner-bar"></div>
+        </div>
+        <div class="ext-upload-banner-row">
+          <p class="ext-upload-banner-label" id="ext-upload-banner-label">アップロード中…</p>
+          <button type="button" class="ext-btn-text" id="ext-upload-details-btn">詳細を表示</button>
+        </div>
+      </div>
+
+      <section class="ext-share-upload-panel" aria-labelledby="ext-share-upload-heading">
+        <h2 class="ext-share-upload-heading" id="ext-share-upload-heading">ファイルをアップロード</h2>
+        <div class="ext-share-drop" id="ext-share-drop" tabindex="0">
+          <div class="ext-share-drop-icon" aria-hidden="true">
+            <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+              <path d="M12 16V4m0 0l-4 4m4-4l4 4M4 20h16" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+          <p class="ext-share-drop-lead">ここにドラッグ＆ドロップ</p>
+          <p class="ext-share-drop-sub">または</p>
+          <button type="button" class="share-download-btn ext-share-pick-btn" id="ext-share-pick-btn">ファイルを選択</button>
+          <p class="ext-share-drop-hint">複数ファイル可・30MB 超は自動でマルチパート転送</p>
+          <input type="file" id="ext-share-file-input" multiple hidden>
+        </div>
+      </section>
+
+      <h2 class="ext-share-list-title">ファイル一覧</h2>
+      <ul class="share-file-list" id="ext-share-file-list"></ul>
+    </div>
+  </main>
+
+  <dialog class="ext-upload-dialog" id="ext-upload-dialog">
+    <header class="ext-upload-dialog-header">
+      <h2 class="ext-upload-dialog-title">アップロードの詳細</h2>
+      <button type="button" class="ext-dialog-close" id="ext-upload-dialog-close" aria-label="閉じる">✕</button>
+    </header>
+    <div class="ext-upload-dialog-body" id="ext-upload-dialog-body"></div>
+    <footer class="ext-upload-dialog-footer">
+      <button type="button" class="share-download-btn ext-share-dialog-close-btn" id="ext-upload-dialog-close-btn">閉じる</button>
+    </footer>
+  </dialog>
+
+  <script type="module" src="/external-share/external-share.js"></script>
+  <script src="/js/pwa-register.js" type="module"></script>
+</body>
+</html>

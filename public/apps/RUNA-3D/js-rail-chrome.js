@@ -6,6 +6,7 @@
   const $ = (s, r = document) => r.querySelector(s);
 
   const el = {
+    shell: $('#appShell'),
     rail: $('#rail'),
     collapse: $('#railCollapse'),
     toggle: $('#railToggle'),
@@ -16,6 +17,7 @@
 
   function setCollapsed(on) {
     el.rail.classList.toggle('collapsed', on);
+    el.shell?.classList.toggle('is-rail-collapsed', on);
     el.collapse.setAttribute('aria-expanded', String(!on));
     el.collapse.setAttribute(
       'aria-label',

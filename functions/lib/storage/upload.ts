@@ -20,6 +20,7 @@ import {
   dirListPrefix,
   fileMetaKey,
   folderMetaKey,
+  parseLogicalPath,
   sanitizeFilename,
   toR2Key,
   type StorageRootType,
@@ -41,6 +42,11 @@ import { canAllocateStorageBytes } from "./user-combined-quota";
 import { resolveRootForPath } from "./roots";
 import { authorizeWriteDir } from "./permissions";
 import type { SessionUser } from "../types";
+import type { ExternalShareFolderRow } from "./external-share";
+import {
+  addExternalShareUsedBytes,
+  assertExternalShareUploadAllowed,
+} from "./external-share";
 
 export interface UploadedPart {
   partNumber: number;
@@ -61,6 +67,7 @@ export interface StorageUploadSession {
   parts_json: string;
   status: string;
   created_at: number;
+  external_share_id?: string | null;
 }
 
 function storageSessionDisplayPath(session: StorageUploadSession): string {
@@ -143,7 +150,7 @@ export function getUploadPlan(env: Env, size: number): UploadPlan {
   };
 }
 
-async function getUploadSession(
+export async function getUploadSession(
   db: D1Database,
   sessionId: string
 ): Promise<StorageUploadSession | null> {
@@ -151,6 +158,17 @@ async function getUploadSession(
     .prepare("SELECT * FROM storage_upload_sessions WHERE id = ?")
     .bind(sessionId)
     .first<StorageUploadSession>();
+}
+
+function sessionMatchesActor(
+  session: StorageUploadSession,
+  userId: string,
+  externalShareId?: string | null
+): boolean {
+  if (externalShareId) {
+    return session.external_share_id === externalShareId;
+  }
+  return session.user_id === userId && !session.external_share_id;
 }
 
 async function updateUploadSession(
@@ -370,18 +388,138 @@ export async function initiateStorageUpload(
   };
 }
 
+/** 外部共有フォルダへの匿名アップロードを初期化 */
+export async function initiateExternalShareUpload(
+  env: Env,
+  db: D1Database,
+  share: ExternalShareFolderRow,
+  creator: SessionUser,
+  filename: string,
+  size: number
+): Promise<
+  | {
+      mode: "simple";
+      sessionId: string;
+      resolvedFilename: string;
+      r2Key: string;
+      directUpload: boolean;
+    }
+  | {
+      mode: "multipart";
+      sessionId: string;
+      resolvedFilename: string;
+      r2Key: string;
+      partSize: number;
+      totalParts: number;
+      parallel: number;
+      directUpload: boolean;
+    }
+> {
+  await assertExternalShareUploadAllowed(db, share, size);
+
+  const parsed = parseLogicalPath(share.storage_path);
+  if (!parsed) throw new Error("ストレージパスが不正です");
+
+  const relativeDir = share.folder_logical_dir;
+  const resolvedFilename = await resolveUniqueFilename(
+    env,
+    parsed.rootType,
+    parsed.rootKey,
+    relativeDir,
+    filename
+  );
+  const relativeFilePath = relativeDir
+    ? `${relativeDir}/${resolvedFilename}`
+    : resolvedFilename;
+  const r2Key = toR2Key(parsed.rootType, parsed.rootKey, relativeFilePath);
+  const plan = getUploadPlan(env, size);
+  const sessionId = createId("supl");
+  const ts = now();
+  const root = await resolveRootForPath(db, parsed.rootType, parsed.rootKey);
+  if (!root) throw new Error("ストレージルートが見つかりません");
+
+  if (plan.mode === "simple") {
+    await db
+      .prepare(
+        `INSERT INTO storage_upload_sessions
+         (id, user_id, root_id, r2_key, upload_id, filename, resolved_filename, logical_dir, total_size, part_size, parts_json, status, created_at, external_share_id)
+         VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL, '[]', 'in_progress', ?, ?)`
+      )
+      .bind(
+        sessionId,
+        creator.id,
+        root.id,
+        r2Key,
+        filename,
+        resolvedFilename,
+        relativeDir,
+        size,
+        ts,
+        share.id
+      )
+      .run();
+
+    return {
+      mode: "simple",
+      sessionId,
+      resolvedFilename,
+      r2Key,
+      directUpload: plan.directUpload,
+    };
+  }
+
+  const bucket = getFiles(env);
+  const multipart = await bucket.createMultipartUpload(r2Key, {
+    httpMetadata: { contentType: "application/octet-stream" },
+  });
+
+  await db
+    .prepare(
+      `INSERT INTO storage_upload_sessions
+       (id, user_id, root_id, r2_key, upload_id, filename, resolved_filename, logical_dir, total_size, part_size, parts_json, status, created_at, external_share_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', 'in_progress', ?, ?)`
+    )
+    .bind(
+      sessionId,
+      creator.id,
+      root.id,
+      r2Key,
+      multipart.uploadId,
+      filename,
+      resolvedFilename,
+      relativeDir,
+      size,
+      plan.partSize,
+      ts,
+      share.id
+    )
+    .run();
+
+  return {
+    mode: "multipart",
+    sessionId,
+    resolvedFilename,
+    r2Key,
+    partSize: plan.partSize,
+    totalParts: plan.totalParts,
+    parallel: plan.parallel,
+    directUpload: plan.directUpload,
+  };
+}
+
 /** 単発アップロード用 presigned PUT URL */
 export async function getSimpleUploadPresignedUrl(
   env: Env,
   db: D1Database,
   userId: string,
-  sessionId: string
+  sessionId: string,
+  externalShareId?: string | null
 ): Promise<{ url: string; expiresIn: number }> {
   const session = await getUploadSession(db, sessionId);
   if (!session || session.status !== "in_progress") {
     throw new Error("アップロードセッションが見つかりません");
   }
-  if (session.user_id !== userId) {
+  if (!sessionMatchesActor(session, userId, externalShareId)) {
     throw new Error("アップロードセッションが見つかりません");
   }
   if (session.upload_id) {
@@ -398,13 +536,14 @@ export async function getPartUploadPresignedUrl(
   db: D1Database,
   userId: string,
   sessionId: string,
-  partNumber: number
+  partNumber: number,
+  externalShareId?: string | null
 ): Promise<{ url: string; expiresIn: number }> {
   const session = await getUploadSession(db, sessionId);
   if (!session || session.status !== "in_progress") {
     throw new Error("アップロードセッションが見つかりません");
   }
-  if (session.user_id !== userId) {
+  if (!sessionMatchesActor(session, userId, externalShareId)) {
     throw new Error("アップロードセッションが見つかりません");
   }
   if (!session.upload_id || !session.part_size) {
@@ -442,13 +581,14 @@ export async function uploadStoragePart(
   userId: string,
   sessionId: string,
   partNumber: number,
-  body: ArrayBuffer | ReadableStream
+  body: ArrayBuffer | ReadableStream,
+  externalShareId?: string | null
 ): Promise<UploadedPart> {
   const session = await getUploadSession(_db, sessionId);
   if (!session || session.status !== "in_progress") {
     throw new Error("アップロードセッションが見つかりません");
   }
-  if (session.user_id !== userId) {
+  if (!sessionMatchesActor(session, userId, externalShareId)) {
     throw new Error("アップロードセッションが見つかりません");
   }
   if (!session.upload_id) {
@@ -469,10 +609,11 @@ export async function simpleStorageUpload(
   user: SessionUser,
   sessionId: string,
   body: ArrayBuffer | ReadableStream,
-  contentType?: string
+  contentType?: string,
+  externalShareId?: string | null
 ): Promise<{ path: string; size: number }> {
   const session = await getUploadSession(db, sessionId);
-  if (!session || session.user_id !== user.id) {
+  if (!session || !sessionMatchesActor(session, user.id, externalShareId)) {
     throw new Error("アップロードセッションが見つかりません");
   }
   if (session.status !== "in_progress") {
@@ -509,10 +650,11 @@ export async function completeStorageUpload(
   user: SessionUser,
   sessionId: string,
   partsFromClient?: UploadedPart[],
-  directUpload = false
+  directUpload = false,
+  externalShareId?: string | null
 ): Promise<{ path: string; size: number }> {
   const session = await getUploadSession(db, sessionId);
-  if (!session || session.user_id !== user.id) {
+  if (!session || !sessionMatchesActor(session, user.id, externalShareId)) {
     throw new Error("アップロードセッションが見つかりません");
   }
   if (session.status === "completed") {
@@ -576,11 +718,12 @@ export async function abortStorageUpload(
   env: Env,
   db: D1Database,
   userId: string,
-  sessionId: string
+  sessionId: string,
+  externalShareId?: string | null
 ): Promise<void> {
   const session = await getUploadSession(db, sessionId);
   if (!session || session.status !== "in_progress") return;
-  if (session.user_id !== userId) return;
+  if (!sessionMatchesActor(session, userId, externalShareId)) return;
 
   const bucket = getFiles(env);
   if (session.upload_id) {
@@ -651,6 +794,9 @@ async function finalizeUpload(
   }
 
   await addUsedBytes(db, root.id, size);
+  if (session.external_share_id) {
+    await addExternalShareUsedBytes(db, session.external_share_id, size);
+  }
   const partsStored = partsJson
     ? JSON.stringify(partsJson)
     : session.parts_json;

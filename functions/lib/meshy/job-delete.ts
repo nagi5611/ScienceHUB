@@ -31,13 +31,20 @@ export async function deleteMeshyJobForUser(
   if (row.thumbnail_r2_key?.trim()) keys.add(row.thumbnail_r2_key.trim());
   try {
     const payload = parsePayload(row);
-    if (payload.inputR2Key?.trim()) keys.add(payload.inputR2Key.trim());
-    if (payload.outputR2Key?.trim()) keys.add(payload.outputR2Key.trim());
-    const inputId = payload.inputR2Key?.split("/").pop();
-    if (inputId) {
-      keys.add(runa3dInputR2Key(inputId));
-      keys.add(legacyMeshyInputR2Key(inputId));
+    const inputKeys = [
+      ...(payload.inputR2Keys ?? []),
+      ...(payload.inputR2Key?.trim() ? [payload.inputR2Key.trim()] : []),
+    ];
+    for (const key of inputKeys) {
+      if (!key?.trim()) continue;
+      keys.add(key.trim());
+      const inputId = key.split("/").pop();
+      if (inputId) {
+        keys.add(runa3dInputR2Key(inputId));
+        keys.add(legacyMeshyInputR2Key(inputId));
+      }
     }
+    if (payload.outputR2Key?.trim()) keys.add(payload.outputR2Key.trim());
   } catch {
     /* ignore */
   }

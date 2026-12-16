@@ -34,7 +34,7 @@
   </div>
 </header>
 
-<div class="shell">
+<div class="shell" id="appShell">
 
   <aside class="rail" id="rail" aria-label="生成履歴">
     <div class="rail-h">
@@ -50,12 +50,29 @@
       <input type="search" id="railSearch" placeholder="履歴を検索（タイトル）" aria-label="履歴を検索" autocomplete="off">
     </div>
 
-    <div class="rail-filters" id="railFilters" role="tablist" aria-label="履歴の絞り込み">
-      <button type="button" class="fchip on" data-filter="all" role="tab" aria-selected="true">すべて <u id="cntAll">0</u></button>
-      <button type="button" class="fchip" data-filter="print" role="tab" aria-selected="false">プリント</button>
-      <button type="button" class="fchip" data-filter="lowpoly" role="tab" aria-selected="false">ローポリ</button>
-      <button type="button" class="fchip" data-filter="ugc" role="tab" aria-selected="false">UGC</button>
-      <button type="button" class="fchip" data-filter="fail" role="tab" aria-selected="false">失敗</button>
+    <div class="rail-filters" id="railFilters">
+      <div class="filter-drop" id="railFilterDrop">
+        <button
+          type="button"
+          class="filter-drop-trigger"
+          id="railFilterTrigger"
+          aria-haspopup="listbox"
+          aria-expanded="false"
+          aria-controls="railFilterMenu"
+        >
+          <span class="filter-drop-label" id="railFilterLabel">すべて</span>
+          <span class="filter-drop-caret" aria-hidden="true"></span>
+        </button>
+        <div hidden id="railFilterMenu" role="listbox" aria-label="履歴の絞り込み" class="filter-drop-menu">
+          <button type="button" class="filter-drop-opt on" data-filter="all" role="option" aria-selected="true">
+            すべて <span class="filter-drop-count" id="cntAll">0</span>
+          </button>
+          <button type="button" class="filter-drop-opt" data-filter="print" role="option" aria-selected="false">プリント</button>
+          <button type="button" class="filter-drop-opt" data-filter="lowpoly" role="option" aria-selected="false">ローポリ</button>
+          <button type="button" class="filter-drop-opt" data-filter="ugc" role="option" aria-selected="false">UGC</button>
+          <button type="button" class="filter-drop-opt" data-filter="fail" role="option" aria-selected="false">失敗</button>
+        </div>
+      </div>
     </div>
 
     <div class="rail-list" id="railList" role="list">
@@ -90,12 +107,17 @@
           <h3>画像を選ぶ</h3>
           <span class="opt">必須</span>
         </div>
-        <p class="block-sub">被写体が1つ、背景がシンプルな写真ほど形が安定します。</p>
+        <p class="block-sub" id="imageBlockSub">被写体が1つ、背景がシンプルな写真ほど形が安定します。</p>
+
+        <div class="img-input-seg" id="imgInputSeg" role="radiogroup" aria-label="画像の入力方式">
+          <button type="button" class="img-input-seg-btn on" data-img-input="single" aria-pressed="true">1枚</button>
+          <button type="button" class="img-input-seg-btn" data-img-input="multi" aria-pressed="false">複数視点</button>
+        </div>
 
         <label class="drop" id="dropZone" for="fileInput" tabindex="0">
           <span class="plus" aria-hidden="true">+</span>
-          <b>ここに画像をドロップ</b>
-          <small>またはクリックしてファイルを選択・Ctrl+V で貼り付け<br>JPG・PNG・WebP／20MBまで</small>
+          <b id="dropTitle">ここに画像をドロップ</b>
+          <small id="dropHint">またはクリックしてファイルを選択・Ctrl+V で貼り付け<br>JPG・PNG・WebP／20MBまで</small>
           <input class="vh" type="file" id="fileInput" accept="image/jpeg,image/png,image/webp">
         </label>
 
@@ -106,6 +128,16 @@
             <small id="fileInfo">—</small>
           </div>
           <button type="button" class="btn btn-ghost file-x" id="fileClear" aria-label="選択した画像を取り消す">×</button>
+        </div>
+
+        <div class="multi-panel" id="multiPanel" hidden>
+          <p class="multi-hint">同じ物体を<strong>正面→側面</strong>の順で最大4枚（Multi-Image）。1枚目を正面にしてください。</p>
+          <div class="multi-list" id="multiList" role="list"></div>
+          <div class="multi-actions">
+            <button type="button" class="btn btn-secondary multi-add" id="multiAddBtn">画像を追加</button>
+            <button type="button" class="linkbtn" id="multiClearBtn">すべて取り消し</button>
+          </div>
+          <input class="vh" type="file" id="multiFileInput" accept="image/jpeg,image/png,image/webp" multiple>
         </div>
       </div>
 
@@ -280,21 +312,19 @@
           <p class="post-tools-sub">モデルができたあとに、別の処理をかけられます。</p>
         </div>
         <div class="post-tools" role="list">
-          <button type="button" class="post-tool is-soon" role="listitem" data-post-tool="uv-unwrap" disabled aria-disabled="true">
+          <button type="button" class="post-tool" role="listitem" data-post-tool="uv-unwrap" disabled aria-disabled="true">
             <span class="post-tool-ic" aria-hidden="true">UV</span>
             <span class="post-tool-b">
               <b>UVアンラップ</b>
               <small>テクスチャ用に UV を整えます。</small>
             </span>
-            <span class="post-tool-tag">準備中</span>
           </button>
-          <button type="button" class="post-tool is-soon" role="listitem" data-post-tool="retexture" disabled aria-disabled="true">
+          <button type="button" class="post-tool" role="listitem" data-post-tool="retexture" disabled aria-disabled="true">
             <span class="post-tool-ic" aria-hidden="true">Tx</span>
             <span class="post-tool-b">
               <b>AIテクスチャ</b>
               <small>指示や画像から質感を再生成します。</small>
             </span>
-            <span class="post-tool-tag">準備中</span>
           </button>
           <button type="button" class="post-tool is-soon" role="listitem" data-post-tool="model-edit" disabled aria-disabled="true">
             <span class="post-tool-ic" aria-hidden="true">形</span>
@@ -311,6 +341,44 @@
               <small>3Dプリント向けに解析し、メッシュを修復します。</small>
             </span>
           </button>
+        </div>
+
+        <div class="retexture-panel" id="retexturePanel" hidden>
+          <div class="retexture-panel-h">
+            <h3>AIテクスチャの指定</h3>
+            <p class="retexture-panel-sub">Meshy では<strong>文字</strong>か<strong>参照画像</strong>のどちらか一方だけ使えます（同時不可）。</p>
+          </div>
+          <div class="img-input-seg retexture-mode-seg" id="retextureModeSeg" role="radiogroup" aria-label="テクスチャの指定方法">
+            <button type="button" class="img-input-seg-btn on" data-retexture-mode="prompt" aria-pressed="true">文字で指定</button>
+            <button type="button" class="img-input-seg-btn" data-retexture-mode="image" aria-pressed="false">画像で指定</button>
+          </div>
+          <div class="retexture-pane" id="retexturePromptPane">
+            <label class="flabel" for="retexturePrompt">質感の指示 <span class="opt">Meshy 7</span></label>
+            <textarea id="retexturePrompt" maxlength="800" rows="3" placeholder="例：つや消しの白いプラスチック、薄い汚れなし / 青緑の酸化した青銅"></textarea>
+            <p class="field-hint"><span id="retexturePromptCount">0</span> / 800</p>
+          </div>
+          <div class="retexture-pane" id="retextureImagePane" hidden>
+            <p class="field-hint">参照画像の見た目をモデルに焼き付けます（Meshy N1・2K）。</p>
+            <label class="retexture-check">
+              <input type="checkbox" id="retextureUseJobImage">
+              このモデル生成時の入力画像を使う（複数視点のときはそのまま複数参照）
+            </label>
+            <div class="retexture-ref-divider">または</div>
+            <label class="drop retexture-ref-drop" id="retextureRefDrop" for="retextureRefInput" tabindex="0">
+              <b>参照画像を選ぶ</b>
+              <small>JPG・PNG・WebP／20MBまで</small>
+              <input class="vh" type="file" id="retextureRefInput" accept="image/jpeg,image/png,image/webp">
+            </label>
+            <div class="retexture-ref-card" id="retextureRefCard" hidden>
+              <span class="retexture-ref-thumb"><img id="retextureRefThumb" alt=""></span>
+              <span class="retexture-ref-meta" id="retextureRefMeta">—</span>
+              <button type="button" class="btn btn-ghost file-x" id="retextureRefClear" aria-label="参照画像を取り消す">×</button>
+            </div>
+          </div>
+          <div class="retexture-actions">
+            <button type="button" class="btn btn-secondary" id="retextureCancel">キャンセル</button>
+            <button type="button" class="btn btn-primary" id="retextureApply">テクスチャを適用</button>
+          </div>
         </div>
       </section>
 
