@@ -4,7 +4,7 @@
 
 import { iconHtml } from "./hub-icon.js";
 
-/** @type {{ onQuickSearch?: (q: string) => void; onNavBack?: () => void; onNavForward?: () => void; onNavUp?: () => void; onShareSelection?: () => void; onToggleDetails?: () => void } | null} */
+/** @type {{ onQuickSearch?: (q: string) => void; onNavBack?: () => void; onNavForward?: () => void; onNavUp?: () => void; onShareSelection?: () => void; onToggleDetails?: () => void; onCloseDetails?: () => void } | null} */
 let shellHooks = null;
 
 /** @type {string | null} */
@@ -284,8 +284,7 @@ function bindQuickSearch() {
 
 function bindDetailsClose() {
   document.getElementById("cs-details-close")?.addEventListener("click", () => {
-    const pane = document.getElementById("cs-details");
-    if (pane) pane.hidden = true;
+    shellHooks?.onCloseDetails?.();
   });
 }
 
@@ -306,7 +305,7 @@ export function syncCmdbarMode(state) {
 }
 
 /**
- * @param {{ total: number; selectedCount: number; selectedLabel?: string; query?: string; viewLabel?: string }} info
+ * @param {{ total: number; selectedCount: number; selectedLabel?: string; query?: string; viewLabel?: string; freeLabel?: string }} info
  */
 export function updateStatusBar(info) {
   const el = document.getElementById("cs-status");
@@ -317,7 +316,7 @@ export function updateStatusBar(info) {
   if (info.selectedCount > 0) {
     parts.push('<span class="cs-status-sep"></span>');
     parts.push(
-      `<span class="cs-status-item"><span class="cs-status-strong">${info.selectedCount}</span> 件を選択${info.selectedLabel ? ` <span class="cs-status-muted">（${info.selectedLabel}）</span>` : ""}</span>`
+      `<span class="cs-status-item"><span class="cs-status-strong">${info.selectedCount}</span> 件を選択${info.selectedLabel ? ` <span class="cs-status-muted">（${escapeHtml(info.selectedLabel)}）</span>` : ""}</span>`
     );
   }
   if (info.query?.trim()) {
@@ -325,6 +324,12 @@ export function updateStatusBar(info) {
     parts.push(`<span class="cs-status-item">「${escapeHtml(info.query.trim())}」で絞り込み中</span>`);
   }
   parts.push('<span class="cs-status-spacer"></span>');
+  if (info.freeLabel) {
+    parts.push(
+      `<span class="cs-status-item cs-status-hide-sm">${iconHtml("harddrive", "hub-icon hub-icon--sm")}空き ${escapeHtml(info.freeLabel)}</span>`
+    );
+    parts.push('<span class="cs-status-sep cs-status-hide-sm"></span>');
+  }
   if (info.viewLabel) {
     parts.push(`<span class="cs-status-item cs-status-hide-sm">${escapeHtml(info.viewLabel)}</span>`);
   }
@@ -463,7 +468,10 @@ export function applyChromeIcons() {
     }
   }
   const searchBox = document.querySelector(".cs-searchbox");
-  if (searchBox && !searchBox.querySelector(".hub-icon")) {
-    searchBox.insertAdjacentHTML("afterbegin", iconHtml("search", "hub-icon hub-icon--sm"));
+  if (searchBox && !searchBox.querySelector(".cs-searchbox-icon")) {
+    searchBox.insertAdjacentHTML(
+      "afterbegin",
+      iconHtml("search", "hub-icon hub-icon--sm cs-searchbox-icon")
+    );
   }
 }

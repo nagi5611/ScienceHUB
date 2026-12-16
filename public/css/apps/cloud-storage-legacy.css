@@ -2235,3 +2235,33 @@ body.cs-app-body {
   padding: 0 2px;
   font-size: 5px;
 }
+
+/* エクスプローラーシェル: デザイン準拠のモバイル調整（ui.css 768px） */
+@media (max-width: 768px) {
+  .cs-app .cs-main {
+    padding: 0;
+  }
+
+  .cs-app .cs-sidebar {
+    z-index: 200;
+    width: 264px;
+    max-width: min(264px, calc(100vw - 2rem));
+    padding-top: 60px;
+  }
+
+  #cs-files-table.cs-table .cs-file-row {
+    min-height: var(--row-h-mobile, 44px);
+  }
+
+  .cs-upload-dialog {
+    width: 100%;
+    max-width: 100%;
+    margin: 0;
+    border-radius: 12px 12px 8px 8px;
+  }
+
+  .cs-cmd-popover,
+  .cs-popover {
+    max-width: min(100vw - 16px, 280px);
+  }
+}
