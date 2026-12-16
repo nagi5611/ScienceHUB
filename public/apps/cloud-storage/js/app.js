@@ -154,6 +154,8 @@ const externalShareByFolderPath = new Map();
 let storageClipboard = null;
 /** @type {{ items: Array<{ path: string; type: "file" | "folder" }> } | null} */
 let pendingMovePick = null;
+/** @type {Map<string, Array<{ path: string; name: string }>>} */
+const treeFolderCache = new Map();
 
 const SEARCH_SCOPE_LABELS = {
   folder: "このフォルダ内",
@@ -399,7 +401,6 @@ function updateToolbarForView() {
     "cs-delete-btn",
     "cs-sort-field",
     "cs-sort-order",
-    "cs-search-panel",
   ];
   const trashIds = [
     "cs-trash-back-btn",
@@ -418,6 +419,9 @@ function updateToolbarForView() {
     const el = document.getElementById(id);
     if (el) el.hidden = hideExplorer;
   }
+
+  const searchPanel = document.getElementById("cs-search-panel");
+  if (searchPanel && hideExplorer) searchPanel.hidden = true;
 
   if (isWebSiteFileView()) {
     for (const id of [
@@ -1361,10 +1365,11 @@ function openPropertiesForCurrentFolder() {
 }
 
 function buildDetailsPayload(item) {
+  const displayItem = enrichItemWithExternalShare(item);
   const isFolder = item.type === "folder";
   const canPreview = !isFolder && canPreviewFile(item);
   return {
-    heroHtml: renderFileTypeIcon(item),
+    heroHtml: renderFileTypeIcon(displayItem),
     name: item.name,
     typeLabel: getItemTypeLabel(item),
     sizeLabel: isFolder ? "—" : formatBytes(item.sizeBytes),
@@ -2241,6 +2246,13 @@ function showToast(message, isError = false, action = null) {
   const toast = document.getElementById("cs-toast");
   if (!toast) return;
 
+  const text = String(message ?? "").trim();
+  if (!text) {
+    toast.hidden = true;
+    toast.textContent = "";
+    return;
+  }
+
   clearTimeout(showToast._timer);
   toast.classList.toggle("is-error", isError);
   toast.classList.toggle("has-action", Boolean(action));
@@ -2254,12 +2266,14 @@ function showToast(message, isError = false, action = null) {
       action.onClick();
     });
   } else {
-    toast.textContent = message;
+    toast.textContent = text;
   }
 
   toast.hidden = false;
   showToast._timer = setTimeout(() => {
     toast.hidden = true;
+    toast.textContent = "";
+    toast.innerHTML = "";
   }, action ? 8000 : 3500);
 }
 
@@ -2555,11 +2569,84 @@ async function refreshExternalShareIndex() {
     const data = await listMyExternalShares();
     externalShareByFolderPath.clear();
     for (const share of data.shares ?? []) {
-      if (share.folder_path) externalShareByFolderPath.set(share.folder_path, share);
+      const folderPath = share.storage_path ?? share.folder_path;
+      if (folderPath) externalShareByFolderPath.set(folderPath, share);
     }
   } catch {
     /* optional */
   }
+}
+
+/** 外部共有フォルダなら一覧・詳細用のフラグを付与 */
+function enrichItemWithExternalShare(item) {
+  if (!item || item.type !== "folder") return item;
+  if (!externalShareByFolderPath.has(item.path)) return item;
+  return { ...item, externalShare: true };
+}
+
+function isExternalShareFolderPath(path) {
+  return Boolean(path && externalShareByFolderPath.has(path));
+}
+
+function rememberTreeFoldersForPath(dirPath, items) {
+  const folders = items
+    .filter((it) => it.type === "folder")
+    .map((it) => ({ path: it.path, name: it.name }));
+  treeFolderCache.set(dirPath, folders);
+}
+
+function getTreeChildFolders(parentPath) {
+  if (parentPath === currentPath) {
+    return listItems
+      .filter((it) => it.type === "folder")
+      .map((it) => ({ path: it.path, name: it.name }));
+  }
+  return treeFolderCache.get(parentPath) ?? [];
+}
+
+function treeFolderHasChildren(folderPath) {
+  const kids = getTreeChildFolders(folderPath);
+  if (kids.length > 0) return true;
+  if (folderPath === currentPath) {
+    return listItems.some((it) => it.type === "folder");
+  }
+  return !treeFolderCache.has(folderPath);
+}
+
+async function prefetchTreeFolders(dirPath) {
+  if (!dirPath || treeFolderCache.has(dirPath) || dirPath === currentPath) return;
+  try {
+    const data = await apiRequest(buildListRequestPath(dirPath, 0));
+    const items = data.items ?? [];
+    rememberTreeFoldersForPath(dirPath, items);
+  } catch {
+    treeFolderCache.set(dirPath, []);
+  }
+}
+
+function buildFolderSubtreeHtml(parentPath, depth) {
+  let html = "";
+  const children = getTreeChildFolders(parentPath);
+  for (const folder of children) {
+    const childPath = folder.path;
+    const expanded = treeExpandedPaths.has(childPath);
+    const externalShare = isExternalShareFolderPath(childPath);
+    html += buildTreeNodeHtml({
+      path: childPath,
+      label: folder.name,
+      icon: expanded ? "folderOpen" : "folder",
+      depth,
+      active: !isAlternateView() && currentPath === childPath,
+      hasChildren: treeFolderHasChildren(childPath),
+      expanded,
+      externalShare,
+      badge: externalShare ? "外部" : undefined,
+    });
+    if (expanded) {
+      html += buildFolderSubtreeHtml(childPath, depth + 1);
+    }
+  }
+  return html;
 }
 
 function recordPathHistory() {
@@ -2701,6 +2788,7 @@ function buildTreeNodeHtml({
   hasChildren,
   expanded,
   badge,
+  externalShare = false,
   dataAttrs = "",
 }) {
   const pad = 4 + depth * 13;
@@ -2708,7 +2796,8 @@ function buildTreeNodeHtml({
     ? `<span class="cs-node-twisty" data-tree-toggle="${escapeHtml(path)}" role="presentation">${iconHtml(expanded ? "chevronDown" : "chevronRight", "hub-icon hub-icon--sm")}</span>`
     : `<span class="cs-node-twisty-spacer" aria-hidden="true"></span>`;
   const badgeHtml = badge ? `<span class="cs-node-badge">${escapeHtml(badge)}</span>` : "";
-  return `<button type="button" class="cs-node${active ? " is-active" : ""}" style="padding-left:${pad}px" data-tree-path="${escapeHtml(path)}" ${dataAttrs} title="${escapeHtml(label)}">
+  const externalClass = externalShare ? " cs-node--external-share" : "";
+  return `<button type="button" class="cs-node${active ? " is-active" : ""}${externalClass}" style="padding-left:${pad}px" data-tree-path="${escapeHtml(path)}" ${dataAttrs} title="${escapeHtml(label)}">
     ${twisty}
     <span class="cs-node-icon">${iconHtml(icon, "hub-icon hub-icon--sm")}</span>
     <span class="cs-node-label">${escapeHtml(label)}</span>
@@ -2750,44 +2839,9 @@ function renderRoots() {
       });
 
       if (rootExpanded) {
-        const pathParts = currentPath.split("/").filter(Boolean);
-        let acc = root.path;
         const underRoot = currentPath.startsWith(root.path);
-        if (underRoot && pathParts.length > 2) {
-          for (let i = 2; i < pathParts.length; i++) {
-            acc = `${acc}/${pathParts[i]}`;
-            const segLabel = pathParts[i];
-            const isLast = i === pathParts.length - 1;
-            const expanded = treeExpandedPaths.has(acc) || isLast;
-            const hasKids =
-              isLast && listItems.some((it) => it.type === "folder" && it.path.startsWith(`${acc}/`));
-            html += buildTreeNodeHtml({
-              path: acc,
-              label: segLabel,
-              icon: expanded ? "folderOpen" : "folder",
-              depth: i - 1,
-              active: !isAlternateView() && currentPath === acc,
-              hasChildren: hasKids || !isLast,
-              expanded,
-              badge:
-                externalShareByFolderPath.has(acc) && isLast ? "外部" : undefined,
-            });
-            if (isLast && treeExpandedPaths.has(acc)) {
-              for (const folder of listItems.filter((it) => it.type === "folder")) {
-                const childPath = folder.path;
-                html += buildTreeNodeHtml({
-                  path: childPath,
-                  label: folder.name,
-                  icon: "folder",
-                  depth: i,
-                  active: currentPath === childPath,
-                  hasChildren: false,
-                  expanded: false,
-                  badge: externalShareByFolderPath.has(childPath) ? "外部" : undefined,
-                });
-              }
-            }
-          }
+        if (underRoot && !trashView && !webSitesView) {
+          html += buildFolderSubtreeHtml(root.path, 1);
         }
 
         if (root.type === "user" && webPublishAccess) {
@@ -2873,12 +2927,17 @@ function renderRoots() {
   });
 
   list.querySelectorAll("[data-tree-toggle]").forEach((twisty) => {
-    twisty.addEventListener("click", (e) => {
+    twisty.addEventListener("click", async (e) => {
       e.stopPropagation();
       const path = twisty.dataset.treeToggle;
       if (!path) return;
-      if (treeExpandedPaths.has(path)) treeExpandedPaths.delete(path);
-      else treeExpandedPaths.add(path);
+      const willExpand = !treeExpandedPaths.has(path);
+      if (willExpand) {
+        await prefetchTreeFolders(path);
+        treeExpandedPaths.add(path);
+      } else {
+        treeExpandedPaths.delete(path);
+      }
       renderRoots();
     });
   });
@@ -2986,13 +3045,14 @@ function renderBreadcrumb() {
 }
 
 function buildFileRowHtml(item) {
+  const displayItem = enrichItemWithExternalShare(item);
   const selected = selectedItems.has(item.path);
   const locationCell = searchActive
     ? `<td class="cs-file-location" title="${escapeHtml(item.location ?? "/")}">${escapeHtml(item.location ?? "/")}</td>`
     : "";
   return `<tr class="cs-file-entry cs-file-row cs-file-row--appear${selected ? " is-selected" : ""}" data-path="${escapeHtml(item.path)}" data-type="${item.type}">
     <td><input type="checkbox" class="cs-select" ${selected ? "checked" : ""} aria-label="選択"></td>
-    <td><span class="cs-file-name-cell">${renderFileTypeIcon(item)}<span class="cs-file-name">${escapeHtml(item.name)}</span></span></td>
+    <td><span class="cs-file-name-cell">${renderFileTypeIcon(displayItem)}<span class="cs-file-name">${escapeHtml(item.name)}</span></span></td>
     ${locationCell}
     <td>${item.type === "folder" ? "—" : formatBytes(item.sizeBytes)}</td>
     <td>${formatDate(item.updatedAt)}</td>
@@ -3001,6 +3061,7 @@ function buildFileRowHtml(item) {
 }
 
 function buildFileIconTileHtml(item) {
+  const displayItem = enrichItemWithExternalShare(item);
   const selected = selectedItems.has(item.path);
   const locationMeta =
     searchActive && item.location
@@ -3010,7 +3071,7 @@ function buildFileIconTileHtml(item) {
     <label class="cs-icon-tile-check">
       <input type="checkbox" class="cs-select" ${selected ? "checked" : ""} aria-label="${escapeHtml(item.name)} を選択">
     </label>
-    <div class="cs-icon-tile-preview">${renderFileTypeIcon(item)}</div>
+    <div class="cs-icon-tile-preview">${renderFileTypeIcon(displayItem)}</div>
     <p class="cs-icon-tile-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</p>
     ${locationMeta}
   </div>`;
@@ -3703,6 +3764,13 @@ async function loadDirectory() {
     }
   } finally {
     if (generation === listLoadGeneration) {
+      rememberTreeFoldersForPath(pathSnapshot, listItems);
+      const driveRoot = getRootPath(pathSnapshot);
+      if (driveRoot && driveRoot !== pathSnapshot && !treeFolderCache.has(driveRoot)) {
+        void prefetchTreeFolders(driveRoot).then(() => {
+          if (generation === listLoadGeneration && currentPath === pathSnapshot) renderRoots();
+        });
+      }
       setLoading(false);
       clearFileListStatusRows();
       syncExplorerChrome();
@@ -4266,6 +4334,7 @@ async function handleExternalShareSubmit() {
     const result = await createExternalShare(payload);
     await refreshExternalShareIndex();
     renderRoots();
+    renderFileList();
     const body = document.getElementById("cs-external-share-dialog-body");
     const footer = document.getElementById("cs-external-share-dialog-footer");
     const title = document.getElementById("cs-external-share-dialog-title");
@@ -4782,6 +4851,13 @@ async function init() {
   updateSortUi();
   updateToolbarForView();
   updateViewModeUi();
+  const toast = document.getElementById("cs-toast");
+  if (toast) {
+    toast.hidden = true;
+    toast.textContent = "";
+  }
+  const searchPanel = document.getElementById("cs-search-panel");
+  if (searchPanel) searchPanel.hidden = true;
   await loadRoots();
   await refreshExternalShareIndex();
 }

@@ -789,6 +789,31 @@ body.cs-marquee-active {
   overflow: hidden;
 }
 
+.cs-type-icon--folder-external {
+  background: linear-gradient(145deg, #4ade80, #16a34a);
+  color: #f0fdf4;
+  overflow: hidden;
+}
+
+.cs-type-icon--folder-external .cs-type-icon-graphic--folder {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  filter: drop-shadow(0 1px 1px rgba(20, 83, 45, 0.35));
+}
+
+.cs-type-icon--folder-external.cs-type-icon--folder-has-preview .cs-type-icon-graphic--folder {
+  color: rgba(240, 253, 244, 0.92);
+}
+
+.cs-node--external-share .cs-node-icon {
+  color: #16a34a;
+}
+
+.cs-node--external-share.is-active .cs-node-icon {
+  color: #15803d;
+}
+
 .cs-type-icon--folder .cs-type-icon-graphic--folder {
   position: relative;
   z-index: 2;
@@ -945,6 +970,10 @@ body.cs-marquee-active {
 
 .cs-toast.is-error {
   background: var(--cs-danger);
+}
+
+.cs-toast[hidden] {
+  display: none !important;
 }
 
 /* コンテキストメニュー */
