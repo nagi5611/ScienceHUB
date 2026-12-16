@@ -972,6 +972,10 @@ body.cs-marquee-active {
   background: var(--cs-danger);
 }
 
+.cs-toast[hidden] {
+  display: none !important;
+}
+
 /* コンテキストメニュー */
 .cs-context-menu {
   position: fixed;
