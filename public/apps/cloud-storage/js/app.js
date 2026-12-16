@@ -2345,6 +2345,20 @@ function hasSearchCriteria() {
   return Boolean(searchQuery || searchUpdatedFrom || searchUpdatedTo);
 }
 
+const LIST_GRID_COLS_DEFAULT =
+  "36px minmax(200px, 1fr) 100px 148px 120px";
+const LIST_GRID_COLS_SEARCH =
+  "36px minmax(160px, 1fr) minmax(72px, 120px) 88px 132px 96px";
+
+function syncListTableGridColumns() {
+  const table = document.getElementById("cs-files-table");
+  if (!table) return;
+  table.style.setProperty(
+    "--cs-list-cols",
+    searchActive ? LIST_GRID_COLS_SEARCH : LIST_GRID_COLS_DEFAULT
+  );
+}
+
 function updateSearchUi() {
   const table = document.getElementById("cs-files-table");
   const locationTh = document.getElementById("cs-search-location-th");
@@ -2353,6 +2367,7 @@ function updateSearchUi() {
 
   table?.classList.toggle("is-search-mode", searchActive);
   if (locationTh) locationTh.hidden = !searchActive;
+  syncListTableGridColumns();
   if (clearBtn) clearBtn.hidden = !searchActive;
 
   if (statusEl) {
@@ -2586,6 +2601,25 @@ function enrichItemWithExternalShare(item) {
 
 function isExternalShareFolderPath(path) {
   return Boolean(path && externalShareByFolderPath.has(path));
+}
+
+function openExternalShareFromToolbar() {
+  if (!canUseExternalSharePaths()) {
+    showToast("この場所では外部共有フォルダを作成できません", true);
+    return;
+  }
+  const selected = getSelectedStorageItems();
+  if (selected.length === 1 && selected[0].type === "folder") {
+    openExternalShareDialog({ path: selected[0].path, existingFolder: true }).catch((err) =>
+      showToast(err.message, true)
+    );
+    return;
+  }
+  if (selected.length > 1) {
+    showToast("外部共有はフォルダを1つだけ選んでください", true);
+    return;
+  }
+  openExternalShareDialog({ existingFolder: false }).catch((err) => showToast(err.message, true));
 }
 
 function rememberTreeFoldersForPath(dirPath, items) {
@@ -4710,12 +4744,9 @@ function bindEvents() {
   document.getElementById("cs-share-dialog")?.addEventListener("cancel", closeShareDialog);
 
   document
-    .getElementById("cs-external-share-btn")
-    ?.addEventListener("click", () => {
-      openExternalShareDialog({ existingFolder: false }).catch((err) =>
-        showToast(err.message, true)
-      );
-    });
+  document.getElementById("cs-external-share-btn")?.addEventListener("click", () => {
+    openExternalShareFromToolbar();
+  });
   document
     .getElementById("cs-external-share-dialog-close")
     ?.addEventListener("click", closeExternalShareDialog);
@@ -4790,9 +4821,20 @@ async function init() {
     onNavForward: () => navigatePathHistory(1),
     onNavUp: () => navigateToParentFolder(),
     onShareSelection: () => {
+      const selected = getSelectedStorageItems();
+      if (selected.length === 1 && selected[0].type === "folder") {
+        openExternalShareDialog({ path: selected[0].path, existingFolder: true }).catch((err) =>
+          showToast(err.message, true)
+        );
+        return;
+      }
       const files = getSelectedFileItems();
       if (files.length === 0) {
-        showToast("共有するファイルを選択してください", true);
+        if (selected.length > 1) {
+          showToast("ファイルを選ぶか、フォルダは1つだけ選んで共有してください", true);
+        } else {
+          showToast("共有するファイルを選択してください", true);
+        }
         return;
       }
       openShareDialog(files);
@@ -4858,6 +4900,7 @@ async function init() {
   }
   const searchPanel = document.getElementById("cs-search-panel");
   if (searchPanel) searchPanel.hidden = true;
+  syncListTableGridColumns();
   await loadRoots();
   await refreshExternalShareIndex();
 }

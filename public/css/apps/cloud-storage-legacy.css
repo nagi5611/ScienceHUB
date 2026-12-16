@@ -2018,7 +2018,10 @@ body.cs-marquee-active {
   z-index: 4;
   background: var(--cs-bg);
   border-bottom: 1px solid var(--cs-border);
-  padding-left: 4px;
+}
+
+#cs-files-table:not(.is-search-mode) thead .cs-search-location-th {
+  display: none !important;
 }
 
 #cs-files-table thead th {
