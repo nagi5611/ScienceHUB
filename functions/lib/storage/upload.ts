@@ -15,6 +15,7 @@ import {
   PARALLEL_STANDARD,
   PRESIGN_EXPIRES_SEC,
 } from "./constants";
+import { computeDownloadPresignExpiresSec } from "./file-size";
 import {
   buildAutoRenameName,
   dirListPrefix,
@@ -568,10 +569,18 @@ export async function getPartUploadPresignedUrl(
 export async function getStorageDownloadPresignedUrl(
   env: Env,
   r2Key: string,
-  filename: string
-): Promise<{ url: string; filename: string; expiresIn: number }> {
-  const url = await presignGetObject(env, r2Key);
-  return { url, filename, expiresIn: PRESIGN_EXPIRES_SEC };
+  filename: string,
+  options: { sizeBytes?: number | null } = {}
+): Promise<{
+  url: string;
+  filename: string;
+  expiresIn: number;
+  sizeBytes: number | null;
+}> {
+  const sizeBytes = options.sizeBytes ?? null;
+  const expiresIn = computeDownloadPresignExpiresSec(sizeBytes);
+  const url = await presignGetObject(env, r2Key, { expiresSec: expiresIn });
+  return { url, filename, expiresIn, sizeBytes };
 }
 
 /** マルチパートのパートをアップロード（Worker プロキシ・フォールバック） */

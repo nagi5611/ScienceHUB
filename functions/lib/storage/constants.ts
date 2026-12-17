@@ -24,6 +24,15 @@ export const PARALLEL_LARGE = 10;
 /** presigned URL の有効期限（秒） */
 export const PRESIGN_EXPIRES_SEC = 3600;
 
+/** 大容量ダウンロード用 presign の最大有効期限（秒） */
+export const PRESIGN_DOWNLOAD_MAX_EXPIRES_SEC = 86_400;
+
+/** 大容量 presign の余裕計算に使う想定速度（5 MiB/s） */
+export const PRESIGN_DOWNLOAD_ASSUMED_BYTES_PER_SEC = 5 * 1024 * 1024;
+
+/** ブラウザ UI で再開付きダウンロードに切り替える閾値（クライアントと揃える） */
+export const LARGE_DOWNLOAD_THRESHOLD_BYTES = 1024 * 1024 * 1024;
+
 /** Office Online プレビュー用 presigned / トークン有効期限（秒） */
 export const OFFICE_PRESIGN_EXPIRES_SEC = 3600;
 

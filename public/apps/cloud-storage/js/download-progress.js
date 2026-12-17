@@ -85,6 +85,15 @@ export function createDownloadProgress() {
     const ring = mountRing(entry);
     if (!ring) return;
 
+    if (state.status === "preparing") {
+      ring.classList.remove("is-error", "is-complete");
+      ring.classList.add("is-preparing");
+      updateRingVisual(ring, entry, { percent: null, indeterminate: true });
+      return;
+    }
+
+    ring.classList.remove("is-preparing");
+
     if (state.status === "done") {
       updateRingVisual(ring, entry, { percent: 100, indeterminate: false });
       ring.classList.add("is-complete");
@@ -121,6 +130,19 @@ export function createDownloadProgress() {
 
   const api = {
     syncAll,
+
+    filePreparing(storagePath, detail = {}) {
+      if (active.get(storagePath)?.hideTimer) {
+        clearTimeout(active.get(storagePath).hideTimer);
+      }
+      active.set(storagePath, {
+        status: "preparing",
+        percent: null,
+        indeterminate: true,
+        phase: detail.phase ?? "prepare",
+      });
+      syncEntry(storagePath);
+    },
 
     fileStart(storagePath, detail = {}) {
       const knownTotal =
@@ -181,6 +203,7 @@ export function createDownloadProgress() {
     /** downloadItems / downloadSingleFile 用コールバック */
     hooks() {
       return {
+        onFilePreparing: (storagePath, detail) => api.filePreparing(storagePath, detail),
         onFileStart: (storagePath, detail) => api.fileStart(storagePath, detail),
         onFileProgress: (storagePath, detail) => api.fileProgress(storagePath, detail),
         onFileComplete: (storagePath, outcome) => api.fileComplete(storagePath, outcome),
