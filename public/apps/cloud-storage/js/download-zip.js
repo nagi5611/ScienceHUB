@@ -4,6 +4,13 @@
 
 import { zip } from "fflate";
 import { apiRequest, fetchDownloadBlob, fetchDownloadInfo } from "./api.js";
+import {
+  downloadResumableLargeFile,
+  isResumableDownloadSupported,
+  openNativePresignedDownload,
+  shouldUseResumableDownload,
+} from "./download-large-resumable.js";
+import { largeDownloadBannerEnter, largeDownloadBannerLeave } from "./download-large-banner.js";
 
 const DOWNLOAD_GAP_MS = 250;
 const ZIP_MAX_BYTES = 1024 * 1024 * 1024;
@@ -121,15 +128,56 @@ function buildZipFilename() {
   return `download-${stamp}.zip`;
 }
 
+async function shouldDownloadResumable(storagePath, sizeBytes) {
+  if (shouldUseResumableDownload(sizeBytes)) {
+    return true;
+  }
+  if (sizeBytes != null) {
+    return false;
+  }
+  const info = await fetchDownloadInfo(storagePath);
+  return shouldUseResumableDownload(info.sizeBytes);
+}
+
 /** 単一ファイルをダウンロード */
 export async function downloadSingleFile(storagePath, filename, options = {}) {
   const name = filename ?? storagePath.split("/").pop() ?? "download";
-  const { onFileStart, onFileProgress, onFileComplete, sizeBytes } = options;
-  const hasProgressUi = Boolean(onFileStart || onFileProgress || onFileComplete);
-
-  onFileStart?.(storagePath, { filename: name, totalBytes: sizeBytes ?? null });
+  const { onFileStart, onFileProgress, onFileComplete, onFilePreparing, sizeBytes } = options;
+  const hasProgressUi = Boolean(
+    onFileStart || onFileProgress || onFileComplete || onFilePreparing
+  );
 
   try {
+    const useResumable =
+      hasProgressUi && (await shouldDownloadResumable(storagePath, sizeBytes));
+
+    if (useResumable) {
+      largeDownloadBannerEnter(`${name} をダウンロードしています…`);
+      try {
+        if (isResumableDownloadSupported()) {
+          await downloadResumableLargeFile(storagePath, name, {
+            onFilePreparing,
+            onFileStart,
+            onFileProgress,
+            sizeBytes,
+          });
+        } else {
+          onFilePreparing?.(storagePath, { phase: "native" });
+          const opened = await openNativePresignedDownload(storagePath, name);
+          if (opened.mode !== "direct") {
+            throw new Error(
+              "大容量の再開付きダウンロードには R2 直接取得の設定が必要です。Chrome / Edge をお試しください。"
+            );
+          }
+          onFileStart?.(storagePath, { filename: name, totalBytes: sizeBytes ?? null });
+        }
+        onFileComplete?.(storagePath, { ok: true });
+      } finally {
+        largeDownloadBannerLeave();
+      }
+      return;
+    }
+
     if (!hasProgressUi) {
       try {
         const info = await fetchDownloadInfo(storagePath);
@@ -148,6 +196,8 @@ export async function downloadSingleFile(storagePath, filename, options = {}) {
         // presigned 未設定時はプロキシへフォールバック
       }
     }
+
+    onFileStart?.(storagePath, { filename: name, totalBytes: sizeBytes ?? null });
 
     const blob = await fetchFileBlob(storagePath, {
       onProgress: (detail) => onFileProgress?.(storagePath, detail),

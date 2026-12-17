@@ -33,6 +33,7 @@ import {
   type UploadedPart,
 } from "../../lib/storage/upload";
 import { toR2Key } from "../../lib/storage/keys";
+import { resolveStorageFileSizeBytes } from "../../lib/storage/file-size";
 import { isR2PresignConfigured } from "../../lib/r2-presign";
 import {
   deleteWithAuth,
@@ -924,9 +925,12 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       }
 
       try {
+        const sizeBytes = await resolveStorageFileSizeBytes(env, parsed);
         const r2Key = toR2Key(parsed.rootType, parsed.rootKey, parsed.relativePath);
         const filename = parsed.relativePath.split("/").pop() ?? "download";
-        const result = await getStorageDownloadPresignedUrl(env, r2Key, filename);
+        const result = await getStorageDownloadPresignedUrl(env, r2Key, filename, {
+          sizeBytes,
+        });
         return Response.json({ mode: "direct", ...result });
       } catch (error) {
         const message =
