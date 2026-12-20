@@ -53,7 +53,7 @@ export default {
 		try {
 			const frame = await env.MEDIA.input(obj.body)
 				.transform({ width: maxEdge })
-				.output({ mode: "frame", time: "0.5s", format: "jpg" });
+				.output({ mode: "frame", time: "0s", format: "jpg" });
 			const out = await frame.response();
 			if (!out.ok) {
 				return Response.json({ error: "フレーム抽出に失敗しました" }, { status: 502 });

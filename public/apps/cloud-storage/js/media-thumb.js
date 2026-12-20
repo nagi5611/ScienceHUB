@@ -90,6 +90,16 @@ async function fetchServerVideoThumb(item, signal, isStale) {
       credentials: "same-origin",
       signal,
     });
+    if (response.status === 503 && !isStale?.()) {
+      const retryAfterSec = Number(response.headers.get("Retry-After")) || 5;
+      await new Promise((resolve) => setTimeout(resolve, retryAfterSec * 1000));
+      if (!isStale?.()) {
+        response = await fetch(`/api/storage/media-thumb?${params.toString()}`, {
+          credentials: "same-origin",
+          signal,
+        });
+      }
+    }
   } catch (error) {
     if (error?.name === "AbortError") throw error;
     return null;

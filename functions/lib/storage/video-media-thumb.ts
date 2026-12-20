@@ -1,11 +1,21 @@
 /**
  * R2 上の動画から Media Transformations Worker で静止画サムネイルを生成
+ * （長尺・超大容量は Cloudflare Stream フォールバック）
  */
 
 import { getFiles } from "../r2";
 import type { Env } from "../types";
 import { resolveStorageFileSizeBytes } from "./file-size";
 import { toR2Key, type ParsedStoragePath } from "./keys";
+import {
+	readMp4DurationSeconds,
+	VIDEO_MEDIA_THUMB_MAX_DURATION_SEC,
+} from "./mp4-duration";
+import {
+	extractVideoThumbViaStream,
+	isVideoStreamThumbConfigured,
+	VideoThumbPendingError,
+} from "./video-stream-thumb";
 
 /** Media Transformations の入力上限（公式ドキュメント） */
 export const VIDEO_MEDIA_THUMB_MAX_BYTES = 100 * 1024 * 1024;
@@ -28,18 +38,26 @@ async function sha256Hex(input: string): Promise<string> {
 		.join("");
 }
 
-async function buildThumbCacheKey(
+async function buildThumbIdentity(
 	parsed: ParsedStoragePath,
 	versionToken: string
 ): Promise<string> {
-	const identity = `${parsed.rootType}/${parsed.rootKey}/${parsed.relativePath}:${versionToken}`;
+	return `${parsed.rootType}/${parsed.rootKey}/${parsed.relativePath}:${versionToken}`;
+}
+
+async function buildThumbCacheKey(identity: string): Promise<string> {
 	const hash = await sha256Hex(identity);
 	return `${VIDEO_THUMB_CACHE_PREFIX}${hash}.jpg`;
 }
 
-/** Media サムネイル Worker が利用可能か */
+async function buildStreamPendingKey(identity: string): Promise<string> {
+	const hash = await sha256Hex(identity);
+	return `_sciencehub/video-thumb-stream-pending/${hash}.json`;
+}
+
+/** サーバー側動画サムネイル（Media または Stream）が利用可能か */
 export function isVideoMediaThumbAvailable(env: Env): boolean {
-	return Boolean(env.VIDEO_MEDIA_THUMB);
+	return Boolean(env.VIDEO_MEDIA_THUMB) || isVideoStreamThumbConfigured(env);
 }
 
 async function extractFrameViaWorker(
@@ -74,38 +92,99 @@ async function extractFrameViaWorker(
 	return workerResponse.arrayBuffer();
 }
 
+export interface VideoMediaThumbOptions {
+	waitUntil?: (promise: Promise<unknown>) => void;
+}
+
+function shouldUseStreamPath(
+	sizeBytes: number | null,
+	durationSec: number | null
+): boolean {
+	if (sizeBytes != null && sizeBytes > VIDEO_MEDIA_THUMB_MAX_BYTES) {
+		return true;
+	}
+	if (durationSec != null && durationSec > VIDEO_MEDIA_THUMB_MAX_DURATION_SEC) {
+		return true;
+	}
+	return false;
+}
+
 /**
- * 認可済みファイル向けに動画サムネイル JPEG を返す。非動画・超大容量・ Worker 未設定時は null。
+ * 認可済みファイル向けに動画サムネイル JPEG を返す。非動画・手段なし時は null。
  */
 export async function createVideoMediaThumbnailResponse(
 	env: Env,
 	parsed: ParsedStoragePath,
-	versionToken: string
+	versionToken: string,
+	options: VideoMediaThumbOptions = {}
 ): Promise<Response | null> {
-	if (!env.VIDEO_MEDIA_THUMB || !parsed.relativePath || !isVideoRelativePath(parsed.relativePath)) {
-		return null;
-	}
-
-	const sizeBytes = await resolveStorageFileSizeBytes(env, parsed);
-	if (sizeBytes != null && sizeBytes > VIDEO_MEDIA_THUMB_MAX_BYTES) {
+	if (!parsed.relativePath || !isVideoRelativePath(parsed.relativePath)) {
 		return null;
 	}
 
 	const bucket = getFiles(env);
-	const cacheKey = await buildThumbCacheKey(parsed, versionToken || "0");
+	const identity = await buildThumbIdentity(parsed, versionToken || "0");
+	const cacheKey = await buildThumbCacheKey(identity);
 	const cached = await bucket.get(cacheKey);
 	if (cached) {
 		return jpegResponse(cached.body);
 	}
 
 	const r2Key = toR2Key(parsed.rootType, parsed.rootKey, parsed.relativePath);
-	const bytes = await extractFrameViaWorker(env, r2Key);
+	const sizeBytes = await resolveStorageFileSizeBytes(env, parsed);
+	const durationSec = await readMp4DurationSeconds(bucket, r2Key);
+	const useStream = shouldUseStreamPath(sizeBytes, durationSec);
 
-	await bucket.put(cacheKey, bytes, {
-		httpMetadata: { contentType: "image/jpeg" },
-	});
+	if (useStream) {
+		if (!isVideoStreamThumbConfigured(env)) {
+			return null;
+		}
+		const pendingR2Key = await buildStreamPendingKey(identity);
+		try {
+			const bytes = await extractVideoThumbViaStream({
+				env,
+				r2Key,
+				cacheKey,
+				pendingR2Key,
+				label: parsed.relativePath.split("/").pop() ?? "video",
+				sizeBytes,
+				waitUntil: options.waitUntil,
+			});
+			return jpegResponse(bytes);
+		} catch (error) {
+			if (error instanceof VideoThumbPendingError) {
+				throw error;
+			}
+			throw error;
+		}
+	}
 
-	return jpegResponse(bytes);
+	if (!env.VIDEO_MEDIA_THUMB) {
+		return null;
+	}
+
+	try {
+		const bytes = await extractFrameViaWorker(env, r2Key);
+		await bucket.put(cacheKey, bytes, {
+			httpMetadata: { contentType: "image/jpeg" },
+		});
+		return jpegResponse(bytes);
+	} catch (mediaError) {
+		if (!isVideoStreamThumbConfigured(env)) {
+			throw mediaError;
+		}
+		const pendingR2Key = await buildStreamPendingKey(identity);
+		const bytes = await extractVideoThumbViaStream({
+			env,
+			r2Key,
+			cacheKey,
+			pendingR2Key,
+			label: parsed.relativePath.split("/").pop() ?? "video",
+			sizeBytes,
+			waitUntil: options.waitUntil,
+		});
+		return jpegResponse(bytes);
+	}
 }
 
 function jpegResponse(body: ReadableStream | ArrayBuffer | ArrayBufferView): Response {

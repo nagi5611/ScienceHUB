@@ -931,12 +931,27 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       }
 
       try {
-        const thumb = await createVideoMediaThumbnailResponse(env, parsed, version);
+        const thumb = await createVideoMediaThumbnailResponse(env, parsed, version, {
+          waitUntil: (promise) => context.waitUntil(promise),
+        });
         if (!thumb) {
           return jsonError("この動画はサムネイル生成の対象外です", 422);
         }
         return thumb;
       } catch (error) {
+        if (
+          error instanceof Error &&
+          (error.name === "VideoThumbPendingError" ||
+            error.message === "動画サムネイルを準備中です")
+        ) {
+          return new Response(JSON.stringify({ error: error.message }), {
+            status: 503,
+            headers: {
+              "Content-Type": "application/json",
+              "Retry-After": "5",
+            },
+          });
+        }
         const message =
           error instanceof Error ? error.message : "動画サムネイルの生成に失敗しました";
         return jsonError(message, 500);

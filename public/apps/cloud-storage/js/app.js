@@ -29,7 +29,7 @@ import {
 } from "./clipboard-paste.js";
 import { loadViewModeForPath, saveViewModeForPath, hasViewModeForPath } from "./view-mode.js";
 import { clearInactiveFileListRoot } from "./list-dom.js";
-import { ICON_THUMB_MAX_EDGE } from "./media-thumb.js";
+import { ICON_THUMB_MAX_EDGE, THUMB_MAX_EDGE } from "./media-thumb.js";
 import { createUploadProgress } from "./upload-progress.js";
 import { createDeleteProgress } from "./delete-progress.js";
 import { createDownloadProgress } from "./download-progress.js";
@@ -3358,7 +3358,9 @@ function setFileListLoadingMore(loaded, total) {
 }
 
 function getThumbnailOptions() {
-  return isIconViewMode() ? { maxEdge: ICON_THUMB_MAX_EDGE } : {};
+  return isIconViewMode()
+    ? { maxEdge: ICON_THUMB_MAX_EDGE }
+    : { maxEdge: THUMB_MAX_EDGE };
 }
 
 function enqueueFolderThumbnails(items, generation) {
