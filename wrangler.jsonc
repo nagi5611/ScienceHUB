@@ -46,9 +46,6 @@
 			}
 		]
 	},
-	"media": {
-		"binding": "MEDIA"
-	},
 	"services": [
 		{
 			"binding": "IMAGE_CONVERTER",
@@ -57,6 +54,10 @@
 		{
 			"binding": "PRINT_APPLICATION_PDF",
 			"service": "print-application-pdf"
+		},
+		{
+			"binding": "VIDEO_MEDIA_THUMB",
+			"service": "video-media-thumb"
 		}
 	]
 }

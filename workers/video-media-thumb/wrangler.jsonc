@@ -1,0 +1,15 @@
+{
+	"$schema": "../../node_modules/wrangler/config-schema.json",
+	"name": "video-media-thumb",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-07-06",
+	"media": {
+		"binding": "MEDIA"
+	},
+	"r2_buckets": [
+		{
+			"binding": "FILES",
+			"bucket_name": "sciencehub-files"
+		}
+	]
+}
