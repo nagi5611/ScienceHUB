@@ -1,6 +1,8 @@
 /**
- * video-media-thumb Worker — Media Transformations で R2 動画からフレーム JPEG を抽出
+ * video-media-thumb Worker — R2 range + Media Transformations でフレーム JPEG を抽出
  */
+
+import { extractMediaThumbFromR2 } from "../../../functions/lib/storage/mp4-media-input";
 
 const DEFAULT_MAX_EDGE = 640;
 
@@ -45,25 +47,20 @@ export default {
 				? Math.round(body.maxEdge)
 				: DEFAULT_MAX_EDGE;
 
-		const obj = await env.FILES.get(r2Key);
-		if (!obj?.body) {
-			return Response.json({ error: "動画が見つかりません" }, { status: 404 });
-		}
-
 		try {
-			const frame = await env.MEDIA.input(obj.body)
-				.transform({ width: maxEdge })
-				.output({ mode: "frame", time: "0s", format: "jpg" });
-			const out = await frame.response();
-			if (!out.ok) {
-				return Response.json({ error: "フレーム抽出に失敗しました" }, { status: 502 });
-			}
-			const bytes = await out.arrayBuffer();
+			const bytes = await extractMediaThumbFromR2(
+				env.FILES,
+				env.MEDIA,
+				r2Key,
+				maxEdge
+			);
 			return new Response(bytes, {
 				headers: { "Content-Type": "image/jpeg" },
 			});
-		} catch {
-			return Response.json({ error: "フレーム抽出に失敗しました" }, { status: 502 });
+		} catch (error) {
+			const message =
+				error instanceof Error ? error.message : "フレーム抽出に失敗しました";
+			return Response.json({ error: message }, { status: 502 });
 		}
 	},
 };
