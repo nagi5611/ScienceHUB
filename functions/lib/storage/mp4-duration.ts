@@ -6,7 +6,8 @@
 export const VIDEO_MEDIA_THUMB_MAX_DURATION_SEC = 10 * 60;
 
 const PROBE_HEAD_BYTES = 512 * 1024;
-const PROBE_TAIL_BYTES = 512 * 1024;
+/** faststart でない MP4 は moov がファイル末尾に載る */
+const PROBE_TAIL_BYTES = 1024 * 1024;
 
 function readU32(data: Uint8Array, offset: number): number {
 	return (
@@ -26,20 +27,27 @@ function readU64(data: Uint8Array, offset: number): bigint {
 	return value;
 }
 
-/** バイト列から mvhd の duration / timescale を探す */
+function boxTypeAt(data: Uint8Array, offset: number): string {
+	return String.fromCharCode(
+		data[offset],
+		data[offset + 1],
+		data[offset + 2],
+		data[offset + 3]
+	);
+}
+
+/** バッファ先頭から箱を辿り mvhd を探す（faststart 向け） */
 function parseMvhdDurationFromBuffer(buffer: Uint8Array): number | null {
 	let offset = 0;
 	while (offset + 8 <= buffer.length) {
 		const size = readU32(buffer, offset);
 		if (size < 8) break;
-		const type = String.fromCharCode(
-			buffer[offset + 4],
-			buffer[offset + 5],
-			buffer[offset + 6],
-			buffer[offset + 7]
-		);
-		const end = offset + size;
-		if (end > buffer.length) break;
+		const type = boxTypeAt(buffer, offset + 4);
+		let end = offset + size;
+		if (end > buffer.length) {
+			if (type !== "moov" && type !== "mvhd") break;
+			end = buffer.length;
+		}
 
 		if (type === "moov") {
 			const inner = parseMvhdDurationFromBuffer(buffer.subarray(offset + 8, end));
@@ -59,12 +67,33 @@ function parseMvhdDurationFromBuffer(buffer: Uint8Array): number | null {
 					return duration / timescale;
 				}
 			}
-		} else if (size > 16 && (type === "trak" || type === "mdia" || type === "minf" || type === "stbl")) {
+		} else if (
+			size > 16 &&
+			(type === "trak" || type === "mdia" || type === "minf" || type === "stbl")
+		) {
 			const inner = parseMvhdDurationFromBuffer(buffer.subarray(offset + 8, end));
 			if (inner != null) return inner;
 		}
 
 		offset = end;
+	}
+	return null;
+}
+
+/** 末尾チャンク内で EOF に一致する moov 箱を探す */
+function parseMvhdFromTailChunk(
+	buffer: Uint8Array,
+	fileSize: number
+): number | null {
+	const baseOffset = fileSize - buffer.length;
+	for (let i = 0; i + 8 <= buffer.length; i += 1) {
+		if (boxTypeAt(buffer, i + 4) !== "moov") continue;
+		const size = readU32(buffer, i);
+		if (size < 8) continue;
+		if (baseOffset + i + size !== fileSize) continue;
+		const moov = buffer.subarray(i + 8, i + size);
+		const duration = parseMvhdDurationFromBuffer(moov);
+		if (duration != null) return duration;
 	}
 	return null;
 }
@@ -78,22 +107,29 @@ export async function readMp4DurationSeconds(
 	const size = head?.size;
 	if (size == null || size < 32) return null;
 
-	const ranges: Array<{ offset: number; length: number }> = [
-		{ offset: 0, length: Math.min(size, PROBE_HEAD_BYTES) },
-	];
-	if (size > PROBE_HEAD_BYTES) {
-		const tailLen = Math.min(size, PROBE_TAIL_BYTES);
-		ranges.push({ offset: size - tailLen, length: tailLen });
+	if (size <= PROBE_HEAD_BYTES + PROBE_TAIL_BYTES) {
+		const full = await bucket.get(r2Key);
+		if (!full) return null;
+		const buf = new Uint8Array(await full.arrayBuffer());
+		const fromHead = parseMvhdDurationFromBuffer(buf);
+		if (fromHead != null) return fromHead;
+		return parseMvhdFromTailChunk(buf, size);
 	}
 
-	for (const range of ranges) {
-		const obj = await bucket.get(r2Key, { range });
-		if (!obj) continue;
-		const buf = new Uint8Array(await obj.arrayBuffer());
-		const duration = parseMvhdDurationFromBuffer(buf);
-		if (duration != null && Number.isFinite(duration) && duration > 0) {
-			return duration;
-		}
+	const headObj = await bucket.get(r2Key, {
+		range: { offset: 0, length: PROBE_HEAD_BYTES },
+	});
+	if (headObj) {
+		const headBuf = new Uint8Array(await headObj.arrayBuffer());
+		const fromHead = parseMvhdDurationFromBuffer(headBuf);
+		if (fromHead != null) return fromHead;
 	}
-	return null;
+
+	const tailLen = Math.min(size, PROBE_TAIL_BYTES);
+	const tailObj = await bucket.get(r2Key, {
+		range: { offset: size - tailLen, length: tailLen },
+	});
+	if (!tailObj) return null;
+	const tailBuf = new Uint8Array(await tailObj.arrayBuffer());
+	return parseMvhdFromTailChunk(tailBuf, size);
 }
