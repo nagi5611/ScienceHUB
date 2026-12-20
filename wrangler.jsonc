@@ -46,6 +46,9 @@
 			}
 		]
 	},
+	"media": {
+		"binding": "MEDIA"
+	},
 	"services": [
 		{
 			"binding": "IMAGE_CONVERTER",

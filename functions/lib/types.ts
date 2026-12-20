@@ -5,6 +5,8 @@
 export interface Env {
   DB: D1Database;
   FILES: R2Bucket;
+  /** Cloudflare Media Transformations（動画フレーム抽出） */
+  MEDIA?: MediaBinding;
   sciencehub_db?: D1Database;
   sciencehub_files?: R2Bucket;
   /** Excalidraw 共同編集 Durable Object（workers/excalidraw-collab） */
