@@ -1,12 +1,14 @@
 /**
- * stream-video-thumb Worker — 長尺動画を Cloudflare Stream 経由でサムネ JPEG 化
+ * stream-video-thumb Worker — R2 動画を Stream に載せてサムネ JPEG を返す
  */
 
 const POLL_INTERVAL_MS = 2500;
 const MAX_WAIT_MS = 15 * 60 * 1000;
+const DEFAULT_MAX_DURATION_SEC = 2 * 60 * 60;
 
 interface WorkerEnv {
 	STREAM: StreamBinding;
+	FILES: R2Bucket;
 	STREAM_VIDEO_THUMB_WORKER_SECRET?: string;
 }
 
@@ -30,6 +32,42 @@ async function waitReady(stream: StreamBinding, videoId: string): Promise<Stream
 	throw new Error("Stream のエンコードがタイムアウトしました");
 }
 
+async function uploadFromR2(
+	stream: StreamBinding,
+	bucket: R2Bucket,
+	r2Key: string,
+	label: string,
+	maxDurationSeconds: number
+): Promise<string> {
+	const obj = await bucket.get(r2Key);
+	if (!obj?.body) {
+		throw new Error("動画が見つかりません");
+	}
+
+	const direct = await stream.createDirectUpload({
+		maxDurationSeconds: Math.min(Math.max(maxDurationSeconds, 60), 6 * 60 * 60),
+		meta: { name: label.slice(0, 200) },
+	});
+
+	const uploadResponse = await fetch(direct.uploadURL, {
+		method: "POST",
+		body: obj.body,
+		headers: {
+			"Content-Type": obj.httpMetadata?.contentType ?? "video/mp4",
+			"Content-Length": String(obj.size ?? 0),
+		},
+	});
+
+	if (!uploadResponse.ok) {
+		const detail = await uploadResponse.text().catch(() => "");
+		throw new Error(
+			`Stream へのアップロードに失敗しました (${uploadResponse.status}) ${detail.slice(0, 200)}`
+		);
+	}
+
+	return direct.id;
+}
+
 export default {
 	async fetch(request: Request, env: WorkerEnv): Promise<Response> {
 		if (!checkSecret(request, env)) return unauthorized();
@@ -38,24 +76,31 @@ export default {
 			return new Response("Not Found", { status: 404 });
 		}
 
-		let body: { sourceUrl?: string; label?: string };
+		let body: { r2Key?: string; label?: string; maxDurationSeconds?: number };
 		try {
 			body = await request.json();
 		} catch {
 			return Response.json({ error: "JSON が不正です" }, { status: 400 });
 		}
 
-		const sourceUrl = body.sourceUrl?.trim();
-		if (!sourceUrl) {
-			return Response.json({ error: "sourceUrl が必要です" }, { status: 400 });
+		const r2Key = body.r2Key?.trim();
+		if (!r2Key) {
+			return Response.json({ error: "r2Key が必要です" }, { status: 400 });
 		}
 		const label = body.label?.trim() || "video";
+		const maxDurationSeconds =
+			typeof body.maxDurationSeconds === "number" && body.maxDurationSeconds > 0
+				? Math.round(body.maxDurationSeconds)
+				: DEFAULT_MAX_DURATION_SEC;
 
 		try {
-			const uploaded = await env.STREAM.upload(sourceUrl, {
-				meta: { name: label.slice(0, 200) },
-			});
-			const videoId = uploaded.id;
+			const videoId = await uploadFromR2(
+				env.STREAM,
+				env.FILES,
+				r2Key,
+				label,
+				maxDurationSeconds
+			);
 			const ready = await waitReady(env.STREAM, videoId);
 			const thumbUrl =
 				ready.thumbnail?.trim() ||

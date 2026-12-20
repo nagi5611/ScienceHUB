@@ -156,6 +156,7 @@ export async function createVideoMediaThumbnailResponse(
 				pendingR2Key,
 				label: parsed.relativePath.split("/").pop() ?? "video",
 				sizeBytes,
+				durationSec,
 				waitUntil: options.waitUntil,
 			});
 			return jpegResponse(bytes);
@@ -189,6 +190,7 @@ export async function createVideoMediaThumbnailResponse(
 			pendingR2Key,
 			label: parsed.relativePath.split("/").pop() ?? "video",
 			sizeBytes,
+			durationSec,
 			waitUntil: options.waitUntil,
 		});
 		return jpegResponse(bytes);

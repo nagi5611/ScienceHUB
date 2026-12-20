@@ -3,8 +3,6 @@
  */
 
 import { getFiles } from "../r2";
-import { computeDownloadPresignExpiresSec } from "./file-size";
-import { isR2PresignConfigured, presignGetObject } from "../r2-presign";
 import type { Env } from "../types";
 
 export class VideoThumbPendingError extends Error {
@@ -14,15 +12,16 @@ export class VideoThumbPendingError extends Error {
 	}
 }
 
-/** Stream サムネ Worker + R2 presign が利用可能か */
+/** Stream サムネ Worker が利用可能か */
 export function isVideoStreamThumbConfigured(env: Env): boolean {
-	return Boolean(env.STREAM_VIDEO_THUMB && isR2PresignConfigured(env));
+	return Boolean(env.STREAM_VIDEO_THUMB);
 }
 
 async function extractViaStreamWorker(
 	env: Env,
-	sourceUrl: string,
-	label: string
+	r2Key: string,
+	label: string,
+	maxDurationSeconds: number | null
 ): Promise<ArrayBuffer> {
 	const headers = new Headers({ "Content-Type": "application/json" });
 	const secret = env.STREAM_VIDEO_THUMB_WORKER_SECRET?.trim();
@@ -34,7 +33,13 @@ async function extractViaStreamWorker(
 		new Request("https://stream-video-thumb/thumb", {
 			method: "POST",
 			headers,
-			body: JSON.stringify({ sourceUrl, label }),
+			body: JSON.stringify({
+				r2Key,
+				label,
+				...(maxDurationSeconds != null
+					? { maxDurationSeconds: Math.ceil(maxDurationSeconds) }
+					: {}),
+			}),
 		})
 	);
 
@@ -77,15 +82,13 @@ export interface StreamThumbJob {
 	pendingR2Key: string;
 	label: string;
 	sizeBytes: number | null;
+	durationSec: number | null;
 	waitUntil?: (promise: Promise<unknown>) => void;
 }
 
 async function runStreamThumbJob(job: StreamThumbJob): Promise<ArrayBuffer> {
-	const { env, r2Key, cacheKey, pendingR2Key, label, sizeBytes } = job;
+	const { env, r2Key, cacheKey, pendingR2Key, label, durationSec } = job;
 	const bucket = getFiles(env);
-
-	const expiresSec = computeDownloadPresignExpiresSec(sizeBytes);
-	const sourceUrl = await presignGetObject(env, r2Key, { expiresSec });
 
 	let pending = await loadPending(bucket, pendingR2Key);
 	if (!pending) {
@@ -96,7 +99,7 @@ async function runStreamThumbJob(job: StreamThumbJob): Promise<ArrayBuffer> {
 	}
 
 	try {
-		const jpeg = await extractViaStreamWorker(env, sourceUrl, label);
+		const jpeg = await extractViaStreamWorker(env, r2Key, label, durationSec);
 		await bucket.put(cacheKey, jpeg, {
 			httpMetadata: { contentType: "image/jpeg" },
 		});
