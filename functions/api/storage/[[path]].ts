@@ -11,6 +11,7 @@ import { canUserAccessApp } from "../../lib/apps";
 import { STORAGE_APP_SLUG } from "../../lib/storage/constants";
 import { parseLogicalPath } from "../../lib/storage/keys";
 import { buildVisibleRoots, listDirectory, parseStorageSortField, parseStorageSortOrder } from "../../lib/storage/list";
+import { getDirectoryManifestItems } from "../../lib/storage/dir-manifest";
 import { listFolderPreviewItems } from "../../lib/storage/folder-preview";
 import {
   parseSearchDateFrom,
@@ -501,6 +502,40 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       }
 
       return Response.json({ roots });
+    }
+
+    if (route === "manifest" && method === "GET") {
+      const url = new URL(request.url);
+      const path = url.searchParams.get("path") ?? "";
+      const parsed = parseLogicalPath(path);
+      if (!parsed) return jsonError("パスが不正です", 400);
+
+      const authorized = await authorizeStoragePath(
+        env,
+        db,
+        auth,
+        path,
+        "read",
+        true
+      );
+      if (typeof authorized === "string") {
+        return jsonError(authorized, 403);
+      }
+
+      const { items, path: manifestPath, generated } = await getDirectoryManifestItems(env, {
+        rootType: parsed.rootType,
+        rootKey: parsed.rootKey,
+        relativeDir: parsed.relativePath.replace(/^\/+|\/+$/g, ""),
+      });
+
+      return Response.json({
+        path: manifestPath,
+        items,
+        total: items.length,
+        hasMore: false,
+        manifest: true,
+        generated,
+      });
     }
 
     if (route === "list" && method === "GET") {

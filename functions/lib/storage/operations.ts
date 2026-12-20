@@ -32,6 +32,10 @@ import { subtractUsedBytes } from "./quota";
 import { authorizeStoragePath } from "./permissions";
 import { dirListPrefix } from "./keys";
 import { resolveUniqueFilename, resolveUniqueFolderName } from "./upload";
+import {
+  refreshDirectoryManifestAfterMutation,
+  refreshDirectoryManifestForDir,
+} from "./dir-manifest";
 
 /** フォルダを作成 */
 export async function createStorageDirectory(
@@ -58,6 +62,13 @@ export async function createStorageDirectory(
 
   const meta = createFolderMeta(user.username, parsed.rootType);
   await writeMetaJson(bucket, metaKey, meta);
+
+  await refreshDirectoryManifestForDir(
+    env,
+    parsed.rootType,
+    parsed.rootKey,
+    relativeDir
+  );
 
   return { path: buildLogicalPath(parsed.rootType, parsed.rootKey, newDir) };
 }
@@ -144,6 +155,8 @@ export async function deleteStoragePath(
     }
   }
 
+  await refreshDirectoryManifestAfterMutation(env, parsed);
+
   return { freedBytes };
 }
 
@@ -197,6 +210,7 @@ export async function renameStoragePath(
         console.error("storage file index move failed:", err);
       }
     }
+    await refreshDirectoryManifestAfterMutation(env, parsed);
     return { path: buildLogicalPath(parsed.rootType, parsed.rootKey, newRelative) };
   }
 
@@ -243,6 +257,8 @@ export async function renameStoragePath(
       console.error("storage file index rename failed:", err);
     }
   }
+
+  await refreshDirectoryManifestAfterMutation(env, parsed);
 
   return { path: buildLogicalPath(parsed.rootType, parsed.rootKey, newRelative) };
 }
@@ -344,6 +360,13 @@ export async function moveStoragePath(
         console.error("storage file index move failed:", err);
       }
     }
+    await refreshDirectoryManifestAfterMutation(env, parsed);
+    await refreshDirectoryManifestForDir(
+      env,
+      parsed.rootType,
+      parsed.rootKey,
+      destRelative
+    );
     return {
       path: buildLogicalPath(parsed.rootType, parsed.rootKey, newRelative),
       renamed,
@@ -394,6 +417,14 @@ export async function moveStoragePath(
       console.error("storage file index move failed:", err);
     }
   }
+
+  await refreshDirectoryManifestAfterMutation(env, parsed);
+  await refreshDirectoryManifestForDir(
+    env,
+    parsed.rootType,
+    parsed.rootKey,
+    destRelative
+  );
 
   return {
     path: buildLogicalPath(parsed.rootType, parsed.rootKey, newRelative),

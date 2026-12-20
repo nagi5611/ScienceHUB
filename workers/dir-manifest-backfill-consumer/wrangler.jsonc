@@ -1,0 +1,37 @@
+{
+	"$schema": "../../node_modules/wrangler/config-schema.json",
+	"name": "dir-manifest-backfill-consumer",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-07-06",
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "sciencehub-db",
+			"database_id": "1cce62b0-51f4-4619-9207-6a808557984c"
+		}
+	],
+	"r2_buckets": [
+		{
+			"binding": "FILES",
+			"bucket_name": "sciencehub-files"
+		}
+	],
+	"queues": {
+		"producers": [
+			{
+				"binding": "DIR_MANIFEST_BACKFILL",
+				"queue": "sciencehub-dir-manifest-backfill"
+			}
+		],
+		"consumers": [
+			{
+				"queue": "sciencehub-dir-manifest-backfill",
+				"max_batch_size": 10,
+				"max_batch_timeout": 5,
+				"max_retries": 10,
+				"max_concurrency": 8,
+				"dead_letter_queue": "sciencehub-dir-manifest-backfill-dlq"
+			}
+		]
+	}
+}

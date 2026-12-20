@@ -42,6 +42,7 @@ import {
 import { canAllocateStorageBytes } from "./user-combined-quota";
 import { resolveRootForPath } from "./roots";
 import { authorizeWriteDir } from "./permissions";
+import { refreshDirectoryManifestForDir } from "./dir-manifest";
 import type { SessionUser } from "../types";
 import type { ExternalShareFolderRow } from "./external-share";
 import {
@@ -810,6 +811,13 @@ async function finalizeUpload(
     ? JSON.stringify(partsJson)
     : session.parts_json;
   await updateUploadSession(db, session.id, partsStored, "completed");
+
+  await refreshDirectoryManifestForDir(
+    env,
+    rootType,
+    rootKey,
+    session.logical_dir ?? ""
+  );
 
   const prefix = rootType === "user" ? "u" : "g";
   const path = session.logical_dir

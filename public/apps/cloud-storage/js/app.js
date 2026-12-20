@@ -48,6 +48,7 @@ import { downloadItems, downloadSingleFile } from "./download-zip.js";
 import { scheduleFolderThumbnails } from "./folder-thumbnails.js";
 import { scheduleFileThumbnails } from "./file-thumbnails.js";
 import { resetThumbnailLoads } from "./thumbnail-session.js";
+import { sortStorageListItems } from "./list-sort.js";
 import { mountModel3dPreview, unmountModel3dPreview, ensureModelBlobType } from "./preview-model3d.js";
 import {
   mountExcalidrawPreview,
@@ -120,6 +121,8 @@ const STORAGE_MOVE_MIME = "application/x-sciencehub-storage-move";
 let activeDragMoveItems = null;
 
 let listLoadGeneration = 0;
+/** 現在のフォルダを CSV マニフェストで読み込み済みなら true（ソートは API 再取得なし） */
+let directoryManifestLoaded = false;
 /** @type {string | null} 初回ロード時に ?file= で強調表示するパス */
 let pendingDeepLinkFile = null;
 let sortField = "name";
@@ -2606,6 +2609,11 @@ function applySort(field, { toggle = false } = {}) {
   }
   saveSortPreference();
   updateSortUi();
+  if (directoryManifestLoaded && !searchActive && !trashView && !webSitesView) {
+    listItems = sortStorageListItems(listItems, sortField, sortOrder);
+    renderFileList();
+    return;
+  }
   refreshListing();
 }
 
@@ -2619,6 +2627,11 @@ function setSortOrder(order) {
   sortOrder = order;
   saveSortPreference();
   updateSortUi();
+  if (directoryManifestLoaded && !searchActive && !trashView && !webSitesView) {
+    listItems = sortStorageListItems(listItems, sortField, sortOrder);
+    renderFileList();
+    return;
+  }
   refreshListing();
 }
 
@@ -3844,39 +3857,28 @@ async function loadDirectory() {
   const pathSnapshot = currentPath;
 
   listItems = [];
+  directoryManifestLoaded = false;
   renderBreadcrumb();
   setFileListLoading();
   setLoading(true);
 
-  let offset = 0;
-  let total = null;
-
   try {
-    while (true) {
-      const data = await apiRequest(buildListRequestPath(pathSnapshot, offset));
+    const data = await apiRequest(
+      `manifest?path=${encodeURIComponent(pathSnapshot)}`
+    );
 
-      if (generation !== listLoadGeneration || currentPath !== pathSnapshot) return;
+    if (generation !== listLoadGeneration || currentPath !== pathSnapshot) return;
 
-      if (total === null) {
-        total = data.total ?? data.items?.length ?? 0;
-        if (total === 0) {
-          setFileListEmpty();
-          break;
-        }
-        setLoading(false);
-      }
+    const rawItems = data.items ?? [];
+    listItems = sortStorageListItems(rawItems, sortField, sortOrder);
+    directoryManifestLoaded = true;
+    setLoading(false);
 
-      const pageItems = data.items ?? [];
-      listItems.push(...pageItems);
-      appendFileListRows(pageItems);
-      offset += pageItems.length;
-
-      if (!data.hasMore || pageItems.length === 0) {
-        clearFileListStatusRows();
-        break;
-      }
-
-      setFileListLoadingMore(offset, total);
+    if (listItems.length === 0) {
+      setFileListEmpty();
+    } else {
+      clearInactiveFileListRoot();
+      renderFileList();
     }
 
     if (generation === listLoadGeneration) {
@@ -3886,6 +3888,7 @@ async function loadDirectory() {
     if (generation === listLoadGeneration) {
       showToast(err.message, true);
       setFileListEmpty("読み込みに失敗しました");
+      directoryManifestLoaded = false;
     }
   } finally {
     if (generation === listLoadGeneration) {

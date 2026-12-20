@@ -45,9 +45,25 @@ async function buildThumbIdentity(
 	return `${parsed.rootType}/${parsed.rootKey}/${parsed.relativePath}:${versionToken}`;
 }
 
-async function buildThumbCacheKey(identity: string): Promise<string> {
+export async function buildThumbCacheKey(identity: string): Promise<string> {
 	const hash = await sha256Hex(identity);
 	return `${VIDEO_THUMB_CACHE_PREFIX}${hash}.jpg`;
+}
+
+/** R2 サムネキャッシュの有無（認可済みパス向け） */
+export async function videoThumbCacheExists(
+	env: Env,
+	parsed: ParsedStoragePath,
+	versionToken: string
+): Promise<boolean> {
+	if (!parsed.relativePath || !isVideoRelativePath(parsed.relativePath)) {
+		return false;
+	}
+	const identity = await buildThumbIdentity(parsed, versionToken || "0");
+	const cacheKey = await buildThumbCacheKey(identity);
+	const bucket = getFiles(env);
+	const cached = await bucket.head(cacheKey);
+	return cached !== null;
 }
 
 async function buildStreamPendingKey(identity: string): Promise<string> {

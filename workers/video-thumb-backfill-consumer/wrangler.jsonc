@@ -1,0 +1,50 @@
+{
+	"$schema": "../../node_modules/wrangler/config-schema.json",
+	"name": "video-thumb-backfill-consumer",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-07-06",
+	"limits": {
+		"cpu_ms": 300000
+	},
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "sciencehub-db",
+			"database_id": "1cce62b0-51f4-4619-9207-6a808557984c"
+		}
+	],
+	"r2_buckets": [
+		{
+			"binding": "FILES",
+			"bucket_name": "sciencehub-files"
+		}
+	],
+	"services": [
+		{
+			"binding": "VIDEO_MEDIA_THUMB",
+			"service": "video-media-thumb"
+		},
+		{
+			"binding": "STREAM_VIDEO_THUMB",
+			"service": "stream-video-thumb"
+		}
+	],
+	"queues": {
+		"producers": [
+			{
+				"binding": "VIDEO_THUMB_BACKFILL",
+				"queue": "sciencehub-video-thumb-backfill"
+			}
+		],
+		"consumers": [
+			{
+				"queue": "sciencehub-video-thumb-backfill",
+				"max_batch_size": 4,
+				"max_batch_timeout": 5,
+				"max_retries": 20,
+				"max_concurrency": 4,
+				"dead_letter_queue": "sciencehub-video-thumb-backfill-dlq"
+			}
+		]
+	}
+}
