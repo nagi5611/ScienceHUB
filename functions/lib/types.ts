@@ -126,6 +126,7 @@ export interface Env {
   CLOUDFLARE_API_TOKEN?: string;
   /** Runa エージェント（Cloudflare AI / OpenAI 互換 API） */
   RUNA_OPENAI_API_KEY?: string;
+  LUNA_OPENAI_API_KEY?: string;
   RUNA_OPENAI_BASE_URL?: string;
   RUNA_MODEL?: string;
   /** マルチ検索後の重複除去・キュレーション用 Workers AI モデル（Chat Completions） */

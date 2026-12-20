@@ -23,7 +23,12 @@ function streamAccountId(env: Env): string | null {
 }
 
 function streamApiToken(env: Env): string | null {
-	return env.CLOUDFLARE_API_TOKEN?.trim() || null;
+	return (
+		env.CLOUDFLARE_API_TOKEN?.trim() ||
+		env.LUNA_OPENAI_API_KEY?.trim() ||
+		env.RUNA_OPENAI_API_KEY?.trim() ||
+		null
+	);
 }
 
 /** Stream コピー + サムネ取得に必要な設定が揃っているか */

@@ -106,6 +106,14 @@ function shouldUseStreamPath(
 	if (durationSec != null && durationSec > VIDEO_MEDIA_THUMB_MAX_DURATION_SEC) {
 		return true;
 	}
+	/** moov 未取得でも長尺の可能性が高い大きめ MP4 は Stream を優先 */
+	if (
+		durationSec == null &&
+		sizeBytes != null &&
+		sizeBytes >= 8 * 1024 * 1024
+	) {
+		return true;
+	}
 	return false;
 }
 
