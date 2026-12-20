@@ -2228,7 +2228,14 @@ body.cs-app-body {
 
 #cs-cmdbar .cs-cmdbar-inner {
   overflow-x: auto;
+  overflow-y: visible;
   scrollbar-width: none;
+}
+
+/* ポップオーバーは JS で position:fixed 配置（内側の overflow-x が縦方向も clip するため） */
+#cs-cmdbar .cs-popover:not([hidden]) {
+  position: fixed;
+  z-index: 250;
 }
 
 #cs-cmdbar .cs-cmdbar-inner::-webkit-scrollbar {

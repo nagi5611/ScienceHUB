@@ -60,6 +60,14 @@ async function createVideoThumb(item, signal, isStale, maxEdge = THUMB_MAX_EDGE)
     return null;
   }
 
+  const serverThumb = await fetchServerVideoThumb(item, signal, isStale);
+  if (serverThumb) {
+    if (maxEdge !== THUMB_MAX_EDGE && maxEdge !== ICON_THUMB_MAX_EDGE) {
+      return resizeImageBlob(serverThumb, maxEdge);
+    }
+    return serverThumb;
+  }
+
   const info = await fetchDownloadInfo(item.path, { signal });
   if (isStale?.()) return null;
 
@@ -69,6 +77,27 @@ async function createVideoThumb(item, signal, isStale, maxEdge = THUMB_MAX_EDGE)
     : `/api/storage/download?path=${encodeURIComponent(item.path)}`;
 
   return captureVideoFrame(url, maxEdge, Boolean(isDirect), signal, isStale);
+}
+
+/** Cloudflare Media Transformations 経由のサーバー動画サムネ */
+async function fetchServerVideoThumb(item, signal, isStale) {
+  if (isStale?.()) return null;
+  const params = new URLSearchParams({ path: item.path });
+  if (item.updatedAt) params.set("v", String(item.updatedAt));
+  let response;
+  try {
+    response = await fetch(`/api/storage/media-thumb?${params.toString()}`, {
+      credentials: "same-origin",
+      signal,
+    });
+  } catch (error) {
+    if (error?.name === "AbortError") throw error;
+    return null;
+  }
+  if (isStale?.()) return null;
+  if (response.status === 503 || response.status === 422) return null;
+  if (!response.ok) return null;
+  return response.blob();
 }
 
 export async function resizeImageBlob(blob, maxEdge) {

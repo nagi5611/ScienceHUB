@@ -80,6 +80,10 @@ import {
 import {
   initiateExternalShareUpload,
 } from "../../lib/storage/upload";
+import {
+  createVideoMediaThumbnailResponse,
+  isVideoMediaThumbAvailable,
+} from "../../lib/storage/video-media-thumb";
 import { isRunaAttachmentStoragePath } from "../../lib/runa/attachment-path";
 import type { StorageUploadSession } from "../../lib/storage/upload";
 
@@ -898,6 +902,44 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         const message =
           error instanceof Error ? error.message : "Office プレビューの準備に失敗しました";
         return jsonError(message, 400);
+      }
+    }
+
+    if (route === "media-thumb" && method === "GET") {
+      const url = new URL(request.url);
+      const path = url.searchParams.get("path") ?? "";
+      const version = url.searchParams.get("v") ?? "";
+      const parsed = parseLogicalPath(path);
+      if (!parsed || !parsed.relativePath) {
+        return jsonError("ファイルパスが不正です", 400);
+      }
+
+      if (!isVideoMediaThumbAvailable(env)) {
+        return jsonError("動画サムネイルは現在利用できません", 503);
+      }
+
+      const authorized = await authorizeStoragePath(
+        env,
+        db,
+        auth,
+        path,
+        "read",
+        false
+      );
+      if (typeof authorized === "string") {
+        return jsonError(authorized, 403);
+      }
+
+      try {
+        const thumb = await createVideoMediaThumbnailResponse(env, parsed, version);
+        if (!thumb) {
+          return jsonError("この動画はサムネイル生成の対象外です", 422);
+        }
+        return thumb;
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "動画サムネイルの生成に失敗しました";
+        return jsonError(message, 500);
       }
     }
 
