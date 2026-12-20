@@ -33,7 +33,13 @@ function streamApiToken(env: Env): string | null {
 
 /** Stream コピー + サムネ取得に必要な設定が揃っているか */
 export function isVideoStreamThumbConfigured(env: Env): boolean {
-	return Boolean(streamAccountId(env) && streamApiToken(env) && isR2PresignConfigured(env));
+	if (!isR2PresignConfigured(env)) return false;
+	if (env.CLOUDFLARE_STREAM) return true;
+	return Boolean(streamAccountId(env) && streamApiToken(env));
+}
+
+function streamBinding(env: Env): StreamBinding | undefined {
+	return env.CLOUDFLARE_STREAM;
 }
 
 async function streamApi<T>(
@@ -73,14 +79,33 @@ async function streamApi<T>(
 }
 
 interface StreamVideoInfo {
-	uid: string;
+	uid?: string;
+	id?: string;
 	readyToStream?: boolean;
 	status?: { state?: string };
 	thumbnail?: string;
 	playback?: { hls?: string };
 }
 
+function streamVideoId(info: StreamVideoInfo): string {
+	const id = info.uid ?? info.id;
+	if (!id) throw new Error("Stream 動画 ID が取得できません");
+	return id;
+}
+
 async function startStreamCopy(env: Env, sourceUrl: string, label: string): Promise<string> {
+	const binding = streamBinding(env);
+	if (binding) {
+		const video = await binding.upload(sourceUrl, {
+			meta: { name: label.slice(0, 200) },
+		});
+		const id = video?.id ?? (video as { uid?: string })?.uid;
+		if (!id) {
+			throw new Error("Stream へのコピー開始に失敗しました");
+		}
+		return id;
+	}
+
 	const result = await streamApi<{ uid: string }>(env, "/copy", {
 		method: "POST",
 		body: JSON.stringify({
@@ -97,14 +122,19 @@ async function startStreamCopy(env: Env, sourceUrl: string, label: string): Prom
 }
 
 async function getStreamVideo(env: Env, uid: string): Promise<StreamVideoInfo> {
+	const binding = streamBinding(env);
+	if (binding) {
+		const details = await binding.video(uid).details();
+		return { ...details, uid: details.id };
+	}
 	return streamApi<StreamVideoInfo>(env, `/${uid}`, { method: "GET" });
 }
 
-function buildThumbnailUrl(info: StreamVideoInfo, uid: string): string {
+function buildThumbnailUrl(info: StreamVideoInfo, videoId: string): string {
 	if (info.thumbnail?.trim()) {
 		return info.thumbnail.trim();
 	}
-	return `https://videodelivery.net/${uid}/thumbnails/thumbnail.jpg?time=1s`;
+	return `https://videodelivery.net/${videoId}/thumbnails/thumbnail.jpg?time=1s`;
 }
 
 async function fetchStreamThumbnailJpeg(thumbnailUrl: string): Promise<ArrayBuffer> {
@@ -121,6 +151,11 @@ async function fetchStreamThumbnailJpeg(thumbnailUrl: string): Promise<ArrayBuff
 
 async function deleteStreamVideo(env: Env, uid: string): Promise<void> {
 	try {
+		const binding = streamBinding(env);
+		if (binding) {
+			await binding.video(uid).delete();
+			return;
+		}
 		await streamApi(env, `/${uid}`, { method: "DELETE" });
 	} catch (error) {
 		console.warn("Stream video cleanup failed:", error);
@@ -197,7 +232,7 @@ async function runStreamThumbJob(
 	}
 
 	const info = await waitForStreamReady(env, pending.uid, maxWaitMs);
-	const thumbUrl = buildThumbnailUrl(info, pending.uid);
+	const thumbUrl = buildThumbnailUrl(info, streamVideoId(info));
 	const jpeg = await fetchStreamThumbnailJpeg(thumbUrl);
 
 	await bucket.put(cacheKey, jpeg, {

@@ -59,5 +59,8 @@
 			"binding": "VIDEO_MEDIA_THUMB",
 			"service": "video-media-thumb"
 		}
-	]
+	],
+	"stream": {
+		"binding": "CLOUDFLARE_STREAM"
+	}
 }

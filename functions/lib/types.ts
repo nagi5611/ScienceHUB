@@ -5,6 +5,8 @@
 export interface Env {
   DB: D1Database;
   FILES: R2Bucket;
+  /** Cloudflare Stream（長尺動画サムネ用） */
+  CLOUDFLARE_STREAM?: StreamBinding;
   /** Media Transformations 動画フレーム抽出 Worker */
   VIDEO_MEDIA_THUMB?: Fetcher;
   VIDEO_MEDIA_THUMB_WORKER_SECRET?: string;
