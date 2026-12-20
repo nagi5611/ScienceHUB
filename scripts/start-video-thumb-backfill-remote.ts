@@ -5,35 +5,53 @@
 
 import { getPlatformProxy } from "wrangler";
 import { enqueueVideoThumbBackfillJobs } from "../functions/lib/storage/video-thumb-backfill";
-import type { Env } from "../functions/lib/types";
 import type { VideoThumbBackfillMessage } from "../functions/lib/storage/video-thumb-backfill";
+import type { Env } from "../functions/lib/types";
 
-interface ProxyEnv extends Env {
+interface PagesEnv extends Env {
+	sciencehub_db?: D1Database;
+	sciencehub_files?: R2Bucket;
+	VIDEO_MEDIA_THUMB?: Fetcher;
+	STREAM_VIDEO_THUMB?: Fetcher;
+}
+
+interface WorkerEnv {
 	VIDEO_THUMB_BACKFILL: Queue<VideoThumbBackfillMessage>;
-	DB: D1Database;
-	FILES: R2Bucket;
 }
 
 async function main(): Promise<void> {
-	const { env, dispose } = await getPlatformProxy<ProxyEnv>({
+	const pages = await getPlatformProxy<PagesEnv>({
+		configPath: "./wrangler.jsonc",
+		remoteBindings: true,
+	});
+	const worker = await getPlatformProxy<WorkerEnv>({
 		configPath: "./workers/video-thumb-backfill-consumer/wrangler.jsonc",
 		remoteBindings: true,
 	});
 
-	const db = env.DB;
-	const files = env.FILES;
-	const queue = env.VIDEO_THUMB_BACKFILL;
+	try {
+		const db = pages.env.sciencehub_db ?? pages.env.DB;
+		const files = pages.env.sciencehub_files ?? pages.env.FILES;
+		const queue = worker.env.VIDEO_THUMB_BACKFILL;
 
-	if (!db || !files || !queue) {
-		throw new Error("D1 / R2 / Queue bindings not available");
+		if (!db || !files || !queue) {
+			throw new Error("D1 / R2 / Queue bindings not available");
+		}
+
+		const remoteEnv: PagesEnv = {
+			...pages.env,
+			DB: db,
+			FILES: files,
+			sciencehub_db: db,
+			sciencehub_files: files,
+		};
+
+		const result = await enqueueVideoThumbBackfillJobs(remoteEnv, db, queue);
+		console.log(JSON.stringify({ ok: true, ...result }, null, 2));
+	} finally {
+		await pages.dispose();
+		await worker.dispose();
 	}
-
-	const remoteEnv: ProxyEnv = { ...env, DB: db, FILES: files };
-
-	const result = await enqueueVideoThumbBackfillJobs(remoteEnv, db, queue);
-	console.log(JSON.stringify({ ok: true, ...result }, null, 2));
-
-	await dispose();
 }
 
 main().catch((err) => {
