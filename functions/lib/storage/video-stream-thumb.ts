@@ -1,15 +1,11 @@
 /**
- * 長尺動画: R2 を Cloudflare Stream にコピーしサムネ JPEG を取得
+ * 長尺動画: presigned URL 経由で Stream Worker にサムネ生成を委譲
  */
 
 import { getFiles } from "../r2";
 import { computeDownloadPresignExpiresSec } from "./file-size";
 import { isR2PresignConfigured, presignGetObject } from "../r2-presign";
 import type { Env } from "../types";
-
-const STREAM_API = "https://api.cloudflare.com/client/v4";
-const POLL_INTERVAL_MS = 2500;
-const SYNC_POLL_MAX_MS = 55_000;
 
 export class VideoThumbPendingError extends Error {
 	constructor() {
@@ -18,173 +14,49 @@ export class VideoThumbPendingError extends Error {
 	}
 }
 
-function streamAccountId(env: Env): string | null {
-	return env.CLOUDFLARE_ACCOUNT_ID?.trim() || env.R2_ACCOUNT_ID?.trim() || null;
-}
-
-function streamApiToken(env: Env): string | null {
-	return (
-		env.CLOUDFLARE_API_TOKEN?.trim() ||
-		env.LUNA_OPENAI_API_KEY?.trim() ||
-		env.RUNA_OPENAI_API_KEY?.trim() ||
-		null
-	);
-}
-
-/** Stream コピー + サムネ取得に必要な設定が揃っているか */
+/** Stream サムネ Worker + R2 presign が利用可能か */
 export function isVideoStreamThumbConfigured(env: Env): boolean {
-	if (!isR2PresignConfigured(env)) return false;
-	if (env.CLOUDFLARE_STREAM) return true;
-	return Boolean(streamAccountId(env) && streamApiToken(env));
+	return Boolean(env.STREAM_VIDEO_THUMB && isR2PresignConfigured(env));
 }
 
-function streamBinding(env: Env): StreamBinding | undefined {
-	return env.CLOUDFLARE_STREAM;
-}
-
-async function streamApi<T>(
+async function extractViaStreamWorker(
 	env: Env,
-	path: string,
-	init: RequestInit = {}
-): Promise<T> {
-	const accountId = streamAccountId(env);
-	const token = streamApiToken(env);
-	if (!accountId || !token) {
-		throw new Error("Cloudflare Stream API の設定がありません");
+	sourceUrl: string,
+	label: string
+): Promise<ArrayBuffer> {
+	const headers = new Headers({ "Content-Type": "application/json" });
+	const secret = env.STREAM_VIDEO_THUMB_WORKER_SECRET?.trim();
+	if (secret) {
+		headers.set("X-Stream-Video-Thumb-Secret", secret);
 	}
 
-	const response = await fetch(`${STREAM_API}/accounts/${accountId}/stream${path}`, {
-		...init,
-		headers: {
-			Authorization: `Bearer ${token}`,
-			...(init.body ? { "Content-Type": "application/json" } : {}),
-			...init.headers,
-		},
-	});
+	const workerResponse = await env.STREAM_VIDEO_THUMB!.fetch(
+		new Request("https://stream-video-thumb/thumb", {
+			method: "POST",
+			headers,
+			body: JSON.stringify({ sourceUrl, label }),
+		})
+	);
 
-	const payload = (await response.json()) as {
-		success?: boolean;
-		errors?: Array<{ message?: string }>;
-		result?: T;
-	};
+	if (workerResponse.status === 503) {
+		throw new VideoThumbPendingError();
+	}
 
-	if (!response.ok || payload.success === false) {
-		const message =
-			payload.errors?.[0]?.message ||
-			`Stream API error (${response.status})`;
+	if (!workerResponse.ok) {
+		let message = "Stream サムネイルの生成に失敗しました";
+		try {
+			const data = (await workerResponse.json()) as { error?: string };
+			if (data.error) message = data.error;
+		} catch {
+			/* ignore */
+		}
 		throw new Error(message);
 	}
 
-	return payload.result as T;
-}
-
-interface StreamVideoInfo {
-	uid?: string;
-	id?: string;
-	readyToStream?: boolean;
-	status?: { state?: string };
-	thumbnail?: string;
-	playback?: { hls?: string };
-}
-
-function streamVideoId(info: StreamVideoInfo): string {
-	const id = info.uid ?? info.id;
-	if (!id) throw new Error("Stream 動画 ID が取得できません");
-	return id;
-}
-
-async function startStreamCopy(env: Env, sourceUrl: string, label: string): Promise<string> {
-	const binding = streamBinding(env);
-	if (binding) {
-		const video = await binding.upload(sourceUrl, {
-			meta: { name: label.slice(0, 200) },
-		});
-		const id = video?.id ?? (video as { uid?: string })?.uid;
-		if (!id) {
-			throw new Error("Stream へのコピー開始に失敗しました");
-		}
-		return id;
-	}
-
-	const result = await streamApi<{ uid: string }>(env, "/copy", {
-		method: "POST",
-		body: JSON.stringify({
-			url: sourceUrl,
-			meta: { name: label.slice(0, 200) },
-			requireSignedURLs: false,
-			thumbnailTimestampPct: 0.1,
-		}),
-	});
-	if (!result?.uid) {
-		throw new Error("Stream へのコピー開始に失敗しました");
-	}
-	return result.uid;
-}
-
-async function getStreamVideo(env: Env, uid: string): Promise<StreamVideoInfo> {
-	const binding = streamBinding(env);
-	if (binding) {
-		const details = await binding.video(uid).details();
-		return { ...details, uid: details.id };
-	}
-	return streamApi<StreamVideoInfo>(env, `/${uid}`, { method: "GET" });
-}
-
-function buildThumbnailUrl(info: StreamVideoInfo, videoId: string): string {
-	if (info.thumbnail?.trim()) {
-		return info.thumbnail.trim();
-	}
-	return `https://videodelivery.net/${videoId}/thumbnails/thumbnail.jpg?time=1s`;
-}
-
-async function fetchStreamThumbnailJpeg(thumbnailUrl: string): Promise<ArrayBuffer> {
-	const response = await fetch(thumbnailUrl, { cf: { cacheTtl: 0 } });
-	if (!response.ok) {
-		throw new Error(`Stream サムネイルの取得に失敗しました (${response.status})`);
-	}
-	const bytes = await response.arrayBuffer();
-	if (bytes.byteLength < 128) {
-		throw new Error("Stream サムネイルが空です");
-	}
-	return bytes;
-}
-
-async function deleteStreamVideo(env: Env, uid: string): Promise<void> {
-	try {
-		const binding = streamBinding(env);
-		if (binding) {
-			await binding.video(uid).delete();
-			return;
-		}
-		await streamApi(env, `/${uid}`, { method: "DELETE" });
-	} catch (error) {
-		console.warn("Stream video cleanup failed:", error);
-	}
-}
-
-async function waitForStreamReady(
-	env: Env,
-	uid: string,
-	deadlineMs: number
-): Promise<StreamVideoInfo> {
-	const started = Date.now();
-	let last: StreamVideoInfo | null = null;
-	while (Date.now() - started < deadlineMs) {
-		last = await getStreamVideo(env, uid);
-		const state = last.status?.state;
-		if (last.readyToStream || state === "ready") {
-			return last;
-		}
-		if (state === "error") {
-			throw new Error("Stream での動画処理に失敗しました");
-		}
-		await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
-	}
-	throw new VideoThumbPendingError();
+	return workerResponse.arrayBuffer();
 }
 
 interface PendingState {
-	uid: string;
 	startedAt: number;
 }
 
@@ -192,12 +64,10 @@ async function loadPending(bucket: R2Bucket, key: string): Promise<PendingState 
 	const obj = await bucket.get(key);
 	if (!obj) return null;
 	try {
-		const data = JSON.parse(await obj.text()) as PendingState;
-		if (data?.uid) return data;
+		return JSON.parse(await obj.text()) as PendingState;
 	} catch {
-		/* ignore */
+		return null;
 	}
-	return null;
 }
 
 export interface StreamThumbJob {
@@ -210,12 +80,7 @@ export interface StreamThumbJob {
 	waitUntil?: (promise: Promise<unknown>) => void;
 }
 
-const BACKGROUND_POLL_MAX_MS = 15 * 60 * 1000;
-
-async function runStreamThumbJob(
-	job: StreamThumbJob,
-	maxWaitMs = SYNC_POLL_MAX_MS
-): Promise<ArrayBuffer> {
+async function runStreamThumbJob(job: StreamThumbJob): Promise<ArrayBuffer> {
 	const { env, r2Key, cacheKey, pendingR2Key, label, sizeBytes } = job;
 	const bucket = getFiles(env);
 
@@ -224,40 +89,39 @@ async function runStreamThumbJob(
 
 	let pending = await loadPending(bucket, pendingR2Key);
 	if (!pending) {
-		const uid = await startStreamCopy(env, sourceUrl, label);
-		pending = { uid, startedAt: Date.now() };
+		pending = { startedAt: Date.now() };
 		await bucket.put(pendingR2Key, JSON.stringify(pending), {
 			httpMetadata: { contentType: "application/json" },
 		});
 	}
 
-	const info = await waitForStreamReady(env, pending.uid, maxWaitMs);
-	const thumbUrl = buildThumbnailUrl(info, streamVideoId(info));
-	const jpeg = await fetchStreamThumbnailJpeg(thumbUrl);
-
-	await bucket.put(cacheKey, jpeg, {
-		httpMetadata: { contentType: "image/jpeg" },
-	});
-	await bucket.delete(pendingR2Key);
-
-	job.waitUntil?.(deleteStreamVideo(env, pending.uid));
-
-	return jpeg;
+	try {
+		const jpeg = await extractViaStreamWorker(env, sourceUrl, label);
+		await bucket.put(cacheKey, jpeg, {
+			httpMetadata: { contentType: "image/jpeg" },
+		});
+		await bucket.delete(pendingR2Key);
+		return jpeg;
+	} catch (error) {
+		if (error instanceof VideoThumbPendingError) {
+			throw error;
+		}
+		await bucket.delete(pendingR2Key).catch(() => {});
+		throw error;
+	}
 }
 
-/** 長尺向け Stream 経由で JPEG を生成（未完了時は VideoThumbPendingError） */
+/** 長尺向け Stream 経由で JPEG を生成 */
 export async function extractVideoThumbViaStream(
 	job: StreamThumbJob
 ): Promise<ArrayBuffer> {
 	try {
-		return await runStreamThumbJob(job, SYNC_POLL_MAX_MS);
+		return await runStreamThumbJob(job);
 	} catch (error) {
 		if (error instanceof VideoThumbPendingError) {
 			job.waitUntil?.(
-				runStreamThumbJob(job, BACKGROUND_POLL_MAX_MS).catch((bgError) => {
-					if (!(bgError instanceof VideoThumbPendingError)) {
-						console.error("Stream thumb background job failed:", bgError);
-					}
+				runStreamThumbJob(job).catch((bgError) => {
+					console.error("Stream thumb background job failed:", bgError);
 				})
 			);
 			throw error;
