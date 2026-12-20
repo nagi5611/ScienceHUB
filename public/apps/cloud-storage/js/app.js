@@ -87,6 +87,7 @@ import {
   initExplorerShell,
   setNavButtons,
   syncCmdbarMode,
+  syncExplorerMenuState,
   treeExpandedPaths,
   bindDetailsPaneActions,
   updateDetailsPane,
@@ -423,6 +424,7 @@ function updateViewModeUi() {
     btn.classList.toggle("is-active", active);
     btn.setAttribute("aria-pressed", active ? "true" : "false");
   });
+  syncExplorerMenuState({ sortField, sortOrder, viewMode });
   syncExplorerChrome();
 }
 
@@ -2393,6 +2395,7 @@ function updateSortUi() {
       indicator.textContent = isActive ? (sortOrder === "asc" ? "▲" : "▼") : "";
     }
   });
+  syncExplorerMenuState({ sortField, sortOrder, viewMode });
 }
 
 function getTableColSpan() {
@@ -2606,6 +2609,19 @@ function applySort(field, { toggle = false } = {}) {
   refreshListing();
 }
 
+/** @param {"asc" | "desc"} order */
+function setSortOrder(order) {
+  if (order !== "asc" && order !== "desc") return;
+  if (sortOrder === order) {
+    updateSortUi();
+    return;
+  }
+  sortOrder = order;
+  saveSortPreference();
+  updateSortUi();
+  refreshListing();
+}
+
 function buildListRequestPath(pathSnapshot, offset) {
   return `list?path=${encodeURIComponent(pathSnapshot)}&offset=${offset}&limit=${LIST_PAGE_SIZE}&sort=${encodeURIComponent(sortField)}&order=${encodeURIComponent(sortOrder)}`;
 }
@@ -2616,18 +2632,15 @@ function bindSortControls() {
   });
 
   document.getElementById("cs-sort-order")?.addEventListener("click", () => {
-    sortOrder = sortOrder === "asc" ? "desc" : "asc";
-    saveSortPreference();
-    updateSortUi();
-    refreshListing();
+    setSortOrder(sortOrder === "asc" ? "desc" : "asc");
   });
 
-  document.querySelectorAll(".cs-sortable-th").forEach((th) => {
-    th.addEventListener("click", () => {
-      const field = th.dataset.sort;
-      if (!field) return;
-      applySort(field, { toggle: true });
-    });
+  document.getElementById("cs-files-table")?.addEventListener("click", (e) => {
+    const th = e.target.closest(".cs-sortable-th");
+    if (!th || !document.getElementById("cs-files-table")?.contains(th)) return;
+    const field = th.dataset.sort;
+    if (!field) return;
+    applySort(field, { toggle: true });
   });
 }
 
@@ -4915,6 +4928,9 @@ async function init() {
       }
       openShareDialog(files);
     },
+    onSortField: (field) => applySort(field),
+    onSortOrder: (order) => setSortOrder(order),
+    onViewModeChange: (mode) => handleViewModeChange(mode),
     onToggleDetails: () => {
       setDetailsPaneOpen(!detailsPaneOpen);
       syncExplorerChrome();

@@ -4,7 +4,18 @@
 
 import { iconHtml } from "./hub-icon.js";
 
-/** @type {{ onQuickSearch?: (q: string) => void; onNavBack?: () => void; onNavForward?: () => void; onNavUp?: () => void; onShareSelection?: () => void; onToggleDetails?: () => void; onCloseDetails?: () => void } | null} */
+/** @type {{
+ *   onQuickSearch?: (q: string) => void;
+ *   onNavBack?: () => void;
+ *   onNavForward?: () => void;
+ *   onNavUp?: () => void;
+ *   onShareSelection?: () => void;
+ *   onToggleDetails?: () => void;
+ *   onCloseDetails?: () => void;
+ *   onSortField?: (field: string) => void;
+ *   onSortOrder?: (order: "asc" | "desc") => void;
+ *   onViewModeChange?: (mode: string) => void;
+ * } | null} */
 let shellHooks = null;
 
 /** @type {string | null} */
@@ -102,6 +113,9 @@ function buildCmdbarHtml() {
           <p class="cs-popover-label">並べ替えの基準</p>
           <button type="button" class="cs-popitem" data-sort-field="name">名前</button>
           <button type="button" class="cs-popitem" data-sort-field="updatedAt">更新日時</button>
+          <button type="button" class="cs-popitem" data-sort-field="createdAt">作成日時</button>
+          <button type="button" class="cs-popitem" data-sort-field="createdBy">作成者</button>
+          <button type="button" class="cs-popitem" data-sort-field="updatedBy">更新者</button>
           <button type="button" class="cs-popitem" data-sort-field="size">サイズ</button>
           <p class="cs-popover-label">順序</p>
           <button type="button" class="cs-popitem" data-sort-order="asc">昇順</button>
@@ -170,6 +184,23 @@ function buildCmdbarHtml() {
 /**
  * @param {HTMLElement} mount
  */
+/**
+ * overflow クリップを避けるため、トリガー直下ではなく viewport 基準で配置
+ * @param {HTMLElement} anchorBtn
+ * @param {HTMLElement} pop
+ */
+function positionCmdbarPopover(anchorBtn, pop) {
+  const rect = anchorBtn.getBoundingClientRect();
+  pop.style.top = `${Math.round(rect.bottom + 4)}px`;
+  if (pop.classList.contains("is-right")) {
+    pop.style.left = "auto";
+    pop.style.right = `${Math.round(window.innerWidth - rect.right)}px`;
+  } else {
+    pop.style.right = "auto";
+    pop.style.left = `${Math.round(rect.left)}px`;
+  }
+}
+
 function wireCmdbar(mount) {
   mount.querySelectorAll("[data-proxy]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -178,15 +209,27 @@ function wireCmdbar(mount) {
     });
   });
 
+  mount.querySelectorAll(".cs-cmdbar-inner").forEach((barInner) => {
+    barInner.addEventListener(
+      "scroll",
+      () => {
+        if (openMenu) closeAllMenus();
+      },
+      { passive: true }
+    );
+  });
+
   mount.querySelectorAll("[data-menu]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
       const key = btn.dataset.menu;
       if (!key) return;
+      const anchor = btn.closest(".cs-menu-anchor") ?? btn;
       openMenu = openMenu === key ? null : key;
       mount.querySelectorAll("[data-popover]").forEach((pop) => {
         const show = pop.dataset.popover === openMenu;
         pop.hidden = !show;
+        if (show) positionCmdbarPopover(anchor, pop);
       });
     });
   });
@@ -209,18 +252,16 @@ function wireCmdbar(mount) {
 
   mount.querySelectorAll("[data-sort-field]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const sel = document.getElementById("cs-sort-field");
-      if (sel && btn.dataset.sortField) {
-        sel.value = btn.dataset.sortField;
-        sel.dispatchEvent(new Event("change"));
-      }
+      const field = btn.dataset.sortField;
+      if (field) shellHooks?.onSortField?.(field);
       closeAllMenus();
     });
   });
 
   mount.querySelectorAll("[data-sort-order]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.getElementById("cs-sort-order")?.click();
+      const order = btn.dataset.sortOrder;
+      if (order === "asc" || order === "desc") shellHooks?.onSortOrder?.(order);
       closeAllMenus();
     });
   });
@@ -228,8 +269,7 @@ function wireCmdbar(mount) {
   mount.querySelectorAll("[data-view-mode]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const mode = btn.dataset.viewMode;
-      if (mode === "list") document.getElementById("cs-view-mode-list")?.click();
-      if (mode === "icons") document.getElementById("cs-view-mode-icons")?.click();
+      if (mode) shellHooks?.onViewModeChange?.(mode);
       closeAllMenus();
     });
   });
@@ -291,6 +331,31 @@ function bindDetailsClose() {
 /**
  * @param {{ trashView?: boolean; webSitesView?: boolean; selectionCount?: number }} state
  */
+/**
+ * コマンドバーの並べ替え・表示メニューに現在値を反映する
+ * @param {{ sortField?: string; sortOrder?: string; viewMode?: string }} state
+ */
+export function syncExplorerMenuState(state) {
+  const bar = document.getElementById("cs-cmdbar");
+  if (!bar) return;
+  const { sortField, sortOrder, viewMode } = state;
+  if (sortField) {
+    bar.querySelectorAll("[data-sort-field]").forEach((btn) => {
+      btn.classList.toggle("is-checked", btn.dataset.sortField === sortField);
+    });
+  }
+  if (sortOrder) {
+    bar.querySelectorAll("[data-sort-order]").forEach((btn) => {
+      btn.classList.toggle("is-checked", btn.dataset.sortOrder === sortOrder);
+    });
+  }
+  if (viewMode) {
+    bar.querySelectorAll("[data-view-mode]").forEach((btn) => {
+      btn.classList.toggle("is-checked", btn.dataset.viewMode === viewMode);
+    });
+  }
+}
+
 export function syncCmdbarMode(state) {
   const { trashView = false, webSitesView = false, selectionCount = 0 } = state;
   document.getElementById("cs-cmdbar-files")?.toggleAttribute("hidden", trashView || webSitesView);
