@@ -7,9 +7,12 @@ import type { Env } from "../types";
 import { classifyStorageMedia } from "./media-kind";
 import {
 	buildLogicalPath,
+	fileMetaKey,
+	toR2Key,
 	type ParsedStoragePath,
 	type StorageRootType,
 } from "./keys";
+import { getFileMeta, getFolderMeta } from "./meta";
 import {
 	listDirectory,
 	listDirectoryEntries,
@@ -181,6 +184,119 @@ export async function directoryManifestExists(
 	return (await bucket.head(key)) !== null;
 }
 
+/** アップロード完了済みファイル（本体 R2 + .meta あり）か */
+export async function isCompletedStorageFile(
+	env: Env,
+	rootType: StorageRootType,
+	rootKey: string,
+	relativeFilePath: string
+): Promise<boolean> {
+	const bucket = getFiles(env);
+	const r2Key = toR2Key(rootType, rootKey, relativeFilePath);
+	const main = await bucket.head(r2Key);
+	if (!main) return false;
+	const meta = await bucket.head(
+		fileMetaKey(rootType, rootKey, relativeFilePath)
+	);
+	return meta !== null;
+}
+
+function relativePathInDirectory(
+	target: DirectoryManifestTarget,
+	itemName: string
+): string {
+	return target.relativeDir ? `${target.relativeDir}/${itemName}` : itemName;
+}
+
+function itemExistsOnStorage(
+	env: Env,
+	target: DirectoryManifestTarget,
+	item: StorageListItem
+): Promise<boolean> {
+	const relativePath = relativePathInDirectory(target, item.name);
+	if (item.type === "folder") {
+		return getFolderMeta(env, target.rootType, target.rootKey, relativePath).then(
+			(m) => m != null
+		);
+	}
+	return isCompletedStorageFile(
+		env,
+		target.rootType,
+		target.rootKey,
+		relativePath
+	);
+}
+
+/** マニフェスト CSV から実体のない行を除き、必要なら CSV を上書き */
+export async function pruneDirectoryManifestCsv(
+	env: Env,
+	target: DirectoryManifestTarget,
+	items: StorageListItem[]
+): Promise<StorageListItem[]> {
+	const checks = await Promise.all(
+		items.map(async (item) => ({
+			item,
+			ok: await itemExistsOnStorage(env, target, item),
+		}))
+	);
+	const valid = checks.filter((c) => c.ok).map((c) => c.item);
+	if (valid.length === items.length) {
+		return valid;
+	}
+	const bucket = getFiles(env);
+	const key = await directoryManifestR2Key(target);
+	await bucket.put(key, buildDirectoryManifestCsv(valid), {
+		httpMetadata: { contentType: "text/csv; charset=utf-8" },
+	});
+	return valid;
+}
+
+/** アップロード完了後、そのファイル1件だけマニフェスト CSV に反映 */
+export async function addCompletedFileToDirectoryManifest(
+	env: Env,
+	rootType: StorageRootType,
+	rootKey: string,
+	relativeDir: string,
+	relativeFilePath: string
+): Promise<void> {
+	const target: DirectoryManifestTarget = {
+		rootType,
+		rootKey,
+		relativeDir: relativeDir.replace(/^\/+|\/+$/g, ""),
+	};
+	const meta = await getFileMeta(env, rootType, rootKey, relativeFilePath);
+	if (!meta) return;
+
+	const name = relativeFilePath.split("/").pop()?.trim();
+	if (!name) return;
+
+	const item: StorageListItem = {
+		name,
+		path: buildLogicalPath(rootType, rootKey, relativeFilePath),
+		type: "file",
+		sizeBytes: meta.sizeBytes,
+		createdAt: meta.createdAt,
+		createdBy: meta.createdBy,
+		updatedAt: meta.updatedAt,
+		updatedBy: meta.updatedBy,
+	};
+
+	const existing = await readDirectoryManifestCsv(env, target);
+	let items = existing ? parseDirectoryManifestCsv(existing, target) : [];
+	items = items.filter((row) => !(row.type === "file" && row.name === name));
+	items.push(item);
+	items.sort((a, b) => {
+		if (a.type !== b.type) return a.type === "folder" ? -1 : 1;
+		return a.name.localeCompare(b.name, "ja");
+	});
+
+	const bucket = getFiles(env);
+	const key = await directoryManifestR2Key(target);
+	await bucket.put(key, buildDirectoryManifestCsv(items), {
+		httpMetadata: { contentType: "text/csv; charset=utf-8" },
+	});
+}
+
 /** R2 一覧からマニフェストを再生成して保存 */
 export async function regenerateDirectoryManifest(
 	env: Env,
@@ -215,8 +331,10 @@ export async function getDirectoryManifestItems(
 
 	const existing = await readDirectoryManifestCsv(env, target);
 	if (existing) {
+		const parsed = parseDirectoryManifestCsv(existing, target);
+		const items = await pruneDirectoryManifestCsv(env, target, parsed);
 		return {
-			items: parseDirectoryManifestCsv(existing, target),
+			items,
 			path: logicalPath,
 			generated: false,
 		};

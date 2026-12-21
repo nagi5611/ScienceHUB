@@ -8,6 +8,7 @@ import { FOLDER_META_NAME } from "./constants";
 import {
   buildLogicalPath,
   dirListPrefix,
+  fileMetaKey,
   type StorageRootType,
 } from "./keys";
 import { getFileMeta, getFolderMeta } from "./meta";
@@ -173,11 +174,18 @@ export async function listDirectoryEntries(
     if (!keySuffix || keySuffix.includes("/")) continue;
     if (keySuffix === FOLDER_META_NAME || keySuffix.endsWith(".meta")) continue;
     if (seenNames.has(keySuffix)) continue;
+
+    const relativePath = relativeDir ? `${relativeDir}/${keySuffix}` : keySuffix;
+    const hasMeta = await bucket.head(
+      fileMetaKey(rootType, rootKey, relativePath)
+    );
+    if (!hasMeta) continue;
+
     seenNames.add(keySuffix);
 
     entries.push({
       name: keySuffix,
-      relativePath: relativeDir ? `${relativeDir}/${keySuffix}` : keySuffix,
+      relativePath,
       type: "file",
       objectSize: obj.size,
     });
