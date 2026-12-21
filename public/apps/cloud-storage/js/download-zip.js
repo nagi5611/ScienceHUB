@@ -14,6 +14,9 @@ import { largeDownloadBannerEnter, largeDownloadBannerLeave } from "./download-l
 
 const DOWNLOAD_GAP_MS = 250;
 const ZIP_MAX_BYTES = 1024 * 1024 * 1024;
+/** 個別ダウンロード時、このサイズ以下なら同時取得（選択範囲ダウンロード） */
+const SMALL_FILE_MAX_BYTES = 100 * 1024 * 1024;
+const SMALL_FILE_CONCURRENCY = 8;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -259,25 +262,66 @@ async function downloadEntriesAsZip(entries, options = {}) {
   return { count: entries.length, mode: "zip" };
 }
 
-/** 選択項目を1件ずつ順番にダウンロード */
+function isSmallFileEntry(entry) {
+  return (
+    entry.sizeBytes !== null &&
+    entry.sizeBytes <= SMALL_FILE_MAX_BYTES
+  );
+}
+
+/** 100MB 以下は最大8件並列、それより大きい／サイズ不明は1件ずつ */
 async function downloadEntriesSequentially(entries, options = {}) {
-  const { onProgress } = options;
+  const { onProgress, onFileStart, onFileProgress, onFileComplete } = options;
+  let completed = 0;
 
-  const { onFileStart, onFileProgress, onFileComplete } = options;
-
-  for (let i = 0; i < entries.length; i++) {
-    const entry = entries[i];
+  const downloadEntry = async (entry) => {
     await downloadSingleFile(entry.storagePath, toDownloadFilename(entry.filename), {
       onFileStart,
       onFileProgress,
       onFileComplete,
       sizeBytes: entry.sizeBytes,
     });
-    onProgress?.(i + 1, entries.length, entry.filename);
+    completed += 1;
+    onProgress?.(completed, entries.length, entry.filename);
+  };
+
+  const inflight = new Set();
+
+  const waitForPoolSlot = async () => {
+    while (inflight.size >= SMALL_FILE_CONCURRENCY) {
+      await Promise.race(inflight);
+    }
+  };
+
+  const waitForAllInFlight = async () => {
+    while (inflight.size > 0) {
+      await Promise.race(inflight);
+    }
+  };
+
+  const startSmallDownload = (entry) => {
+    const task = downloadEntry(entry).finally(() => {
+      inflight.delete(task);
+    });
+    inflight.add(task);
+  };
+
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (isSmallFileEntry(entry)) {
+      await waitForPoolSlot();
+      startSmallDownload(entry);
+      continue;
+    }
+
+    await waitForAllInFlight();
+    await downloadEntry(entry);
     if (i < entries.length - 1) {
       await sleep(DOWNLOAD_GAP_MS);
     }
   }
+
+  await waitForAllInFlight();
 
   return { count: entries.length, mode: "sequential" };
 }
