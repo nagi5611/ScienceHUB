@@ -64,3 +64,9 @@ sudo docker run --rm --network host \
 ## 障害時の挙動
 
 `COMPUTE_IMAGE_CONVERT_ENABLED` 有効時、オンライン Agent がいないと API は **503** とメッセージ **画像変換用サーバーがダウン** を返します（Cloudflare Images への自動フォールバックなし）。
+
+## 複数枚のサーバー変換
+
+- クライアントは **サーバー変換（HEIC 等）のみ** 同時 1 件ずつ API を叩きます（ブラウザ接続上限・CF Images 過負荷を避ける）。
+- `compute-gateway` は **FIFO キュー** で 1 Agent あたり 1 job ずつ割り当てます。枚数が多いと順番待ちになりますが、失敗は減ります。
+- エラーに `IMAGES_TRANSFORM_ERROR` が含まれる場合は **Cloudflare Images 経路** です。Compute を使うには Agent をオンラインにしたうえで `COMPUTE_IMAGE_CONVERT_ENABLED=1` にしてください。
