@@ -1,6 +1,11 @@
 /**
- * サーバー変換バッチ — 変換開始時に全ファイルを一括アップロードし NDJSON で結果を受け取る
+ * サーバー変換バッチ — 一括アップロード後、Hub 上で並列変換（各結果はバイナリ GET）
  */
+
+import { mapPool } from "./async-pool.js";
+
+/** Hub / Agent と揃える並列数 */
+export const SERVER_BATCH_CONVERT_PARALLEL = 16;
 
 /**
  * @param {File[]} files
@@ -22,16 +27,16 @@ export async function convertServerImageBatch(files, options, callbacks = {}) {
   formData.append("quality", String(options.quality));
   formData.append("maxEdge", String(options.maxEdge || 0));
 
-  const response = await fetch("/api/image-converter/convert-batch", {
+  const ingestRes = await fetch("/api/image-converter/convert-batch", {
     method: "POST",
     body: formData,
     credentials: "same-origin",
   });
 
-  if (!response.ok) {
-    let message = "サーバー一括変換に失敗しました";
+  if (!ingestRes.ok) {
+    let message = "サーバーへの一括送信に失敗しました";
     try {
-      const data = await response.json();
+      const data = await ingestRes.json();
       if (data?.error) message = data.error;
     } catch {
       /* ignore */
@@ -39,64 +44,71 @@ export async function convertServerImageBatch(files, options, callbacks = {}) {
     throw new Error(message);
   }
 
-  const reader = response.body?.getReader();
-  if (!reader) {
-    throw new Error("サーバーからの応答を読み取れません");
+  const ingest = await ingestRes.json();
+  const batchId = ingest.batchId;
+  if (!batchId) {
+    throw new Error("バッチ ID を取得できませんでした");
   }
 
-  const decoder = new TextDecoder();
-  let buffer = "";
+  const indices = files.map((_, index) => index);
   /** @type {Array<{ ok: true, blob: Blob, mime: string } | { ok: false, error: string } | null>} */
   const results = new Array(files.length).fill(null);
 
-  const handleLine = async (line) => {
-    const trimmed = line.trim();
-    if (!trimmed) return;
-    /** @type {{ index?: number, ok?: boolean, error?: string, mime?: string, data?: string }} */
-    const payload = JSON.parse(trimmed);
-    const index = Number(payload.index);
-    if (!Number.isFinite(index) || index < 0 || index >= files.length) return;
+  try {
+    await mapPool(indices, SERVER_BATCH_CONVERT_PARALLEL, async (index) => {
+      let result;
+      try {
+        const response = await fetch("/api/image-converter/convert-batch-item", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            batchId,
+            index,
+            format: options.format,
+            quality: options.quality,
+            maxEdge: options.maxEdge || 0,
+          }),
+        });
 
-    if (payload.ok === true && payload.data) {
-      const bytes = base64ToUint8Array(payload.data);
-      const mime = payload.mime || "application/octet-stream";
-      const result = { ok: true, blob: new Blob([bytes], { type: mime }), mime };
+        if (!response.ok) {
+          let message = "サーバー変換に失敗しました";
+          try {
+            const data = await response.json();
+            if (data?.error) message = data.error;
+          } catch {
+            /* ignore */
+          }
+          result = { ok: false, error: message };
+        } else {
+          const blob = await response.blob();
+          if (!blob.size) {
+            result = { ok: false, error: "変換結果が空です" };
+          } else {
+            const mime = response.headers.get("Content-Type") || blob.type || "application/octet-stream";
+            result = { ok: true, blob, mime };
+          }
+        }
+      } catch (error) {
+        result = {
+          ok: false,
+          error: error instanceof Error ? error.message : "サーバー変換に失敗しました",
+        };
+      }
+
       results[index] = result;
-      if (callbacks.onResult) await callbacks.onResult(index, result);
-      return;
-    }
-
-    const result = {
-      ok: false,
-      error: payload.error || "変換に失敗しました",
-    };
-    results[index] = result;
-    if (callbacks.onResult) await callbacks.onResult(index, result);
-  };
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split("\n");
-    buffer = lines.pop() ?? "";
-    for (const line of lines) {
-      await handleLine(line);
-    }
-  }
-  if (buffer.trim()) {
-    await handleLine(buffer);
+      if (callbacks.onResult) {
+        await callbacks.onResult(index, result);
+      }
+    });
+  } finally {
+    await fetch("/api/image-converter/convert-batch-discard", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ batchId }),
+    }).catch(() => {});
   }
 
   return results;
-}
-
-/** @param {string} base64 */
-function base64ToUint8Array(base64) {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
 }

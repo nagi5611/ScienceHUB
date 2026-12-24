@@ -67,8 +67,8 @@ sudo docker run --rm --network host \
 
 ## 複数枚のサーバー変換
 
-- 一括変換時、クライアントは **`POST /api/image-converter/convert-batch`** で全ファイルを一度にアップロードします。
-- Hub は最大 **16 並列**（`SERVER_IMAGE_CONVERT_PARALLEL`）で R2 staging + ゲートウェイ dispatch を実行します。
+- 一括変換時、クライアントは **`POST /api/image-converter/convert-batch`** で全ファイルを R2 に一度に受信し、続けて **`convert-batch-item`** を最大 **16 並列**で呼び出します（巨大 PNG を JSON に載せないため）。
+- Hub の各 item は `SERVER_IMAGE_CONVERT_PARALLEL`（16）までゲートウェイ dispatch 可能です。
 - `compute-gateway` は **FIFO キュー** で、Agent の **CPU コア数（`cpu_cores`）** まで同時ジョブを割り当て、溢れは待ち行列に入ります。
 - Agent は `COMPUTE_MAX_PARALLEL` / `COMPUTE_CPU_CORES`（既定 16）までローカルでもキュー実行します。
 - エラーに `IMAGES_TRANSFORM_ERROR` が含まれる場合は **Cloudflare Images 経路** です。Compute を使うには Agent をオンラインにしたうえで `COMPUTE_IMAGE_CONVERT_ENABLED=1` にしてください。

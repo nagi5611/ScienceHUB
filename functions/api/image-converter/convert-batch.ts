@@ -1,5 +1,5 @@
 /**
- * サーバー変換バッチ — 全ファイルを一度に受信し Hub 側で並列キュー処理
+ * サーバー変換バッチ — 全ファイルを R2 にステージング（変換は convert-batch-item で並列実行）
  */
 
 import type { Env } from "../../lib/types";
@@ -12,10 +12,21 @@ import {
   MAX_SERVER_CONVERT_BYTES,
   isServerConvertFile,
 } from "../../lib/image-converter/cloudflare-images";
+import { mapPool } from "../../lib/async-pool";
 import {
-  createServerImageBatchNdjsonResponse,
-  parseBatchOutputFormat,
-} from "../../lib/image-converter/batch-ndjson";
+  batchInputKey,
+  createImageConverterBatchId,
+  putBatchStagingMeta,
+  type BatchStagingMeta,
+} from "../../lib/image-converter/batch-staging";
+import { parseBatchOutputFormat } from "../../lib/image-converter/batch-ndjson";
+import {
+  isComputeGatewayConfigured,
+  isComputeImageConvertEnabled,
+} from "../../lib/compute/gateway-client";
+import { COMPUTE_IMAGE_CONVERT_DOWN_MESSAGE } from "../../lib/compute/constants";
+
+const UPLOAD_PARALLEL = 8;
 
 /** POST /api/image-converter/convert-batch */
 export const onRequestPost: PagesFunction<Env> = async (context) => {
@@ -26,6 +37,17 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   const allowed = await canUserAccessApp(db, auth.id, IMAGE_CONVERTER_APP_SLUG);
   if (!allowed) {
     return jsonError("このアプリへのアクセス権限がありません", 403);
+  }
+
+  const useCompute = isComputeImageConvertEnabled(context.env);
+  if (useCompute && !isComputeGatewayConfigured(context.env)) {
+    return jsonError(COMPUTE_IMAGE_CONVERT_DOWN_MESSAGE, 503);
+  }
+  if (!useCompute && !context.env.IMAGE_CONVERTER) {
+    return jsonError(
+      "サーバー変換は現在利用できません（image-converter Worker 未設定）",
+      503
+    );
   }
 
   let formData: FormData;
@@ -43,8 +65,14 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     return jsonError("file を 1 件以上指定してください", 400);
   }
 
+  const format = parseBatchOutputFormat(String(formData.get("format") ?? ""));
+  if (!format) {
+    return jsonError("出力形式が不正です", 400);
+  }
+
   let totalBytes = 0;
-  for (const file of files) {
+  for (let i = 0; i < files.length; i += 1) {
+    const file = files[i]!;
     if (file.size > MAX_SERVER_CONVERT_BYTES) {
       return jsonError(
         `「${file.name}」は ${Math.round(MAX_SERVER_CONVERT_BYTES / (1024 * 1024))}MB 上限を超えています`,
@@ -57,24 +85,35 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     totalBytes += file.size;
   }
 
-  const format = parseBatchOutputFormat(String(formData.get("format") ?? ""));
-  if (!format) {
-    return jsonError("出力形式が不正です", 400);
+  const batchId = createImageConverterBatchId();
+  const meta: BatchStagingMeta = {
+    user_id: auth.id,
+    created_at: Date.now(),
+    files: files.map((file, index) => ({
+      index,
+      name: file.name,
+      content_type: file.type || "application/octet-stream",
+    })),
+  };
+
+  try {
+    await mapPool(files, UPLOAD_PARALLEL, async (file, index) => {
+      await context.env.FILES.put(batchInputKey(batchId, index), file.stream(), {
+        httpMetadata: {
+          contentType: file.type || "application/octet-stream",
+        },
+      });
+    });
+    await putBatchStagingMeta(context.env, batchId, meta);
+  } catch {
+    return jsonError("ファイルの受信に失敗しました", 500);
   }
 
-  const quality = Number(formData.get("quality") ?? 85);
-  const maxEdge = Number(formData.get("maxEdge") ?? 0);
-
-  const items = files.map((file, index) => ({ file, index }));
-  const hubOrigin = new URL(context.request.url).origin;
-
-  return createServerImageBatchNdjsonResponse(
-    context.env,
-    auth,
-    hubOrigin,
-    items,
+  return Response.json({
+    batchId,
+    count: files.length,
+    totalBytes,
     format,
-    Number.isFinite(quality) ? quality : 85,
-    Number.isFinite(maxEdge) ? maxEdge : 0
-  );
+    files: meta.files.map((f) => ({ index: f.index, name: f.name })),
+  });
 };
