@@ -32,7 +32,8 @@ docker compose up -d
 |------|------|
 | `SCIENCEHUB_BASE_URL` | Hub のオリジン（必須） |
 | `COMPUTE_NODE_TOKEN` | 承認後に発行されるノードトークン |
-| `COMPUTE_CPU_CORES` | 報告用 vCPU 数（省略時はホスト CPU 数） |
+| `COMPUTE_CPU_CORES` | 報告用 vCPU 数（省略時は 16 / ホスト CPU 数） |
+| `COMPUTE_MAX_PARALLEL` | 同時変換数（省略時は `COMPUTE_CPU_CORES`） |
 | `TZ` | 監査ログの時刻（既定 `Asia/Tokyo`） |
 | `COMPUTE_AUDIT_LOG_PATH` | 変換監査ログ（既定 `/data/logs/image-convert.log`） |
 

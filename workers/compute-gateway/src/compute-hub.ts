@@ -43,7 +43,6 @@ type QueuedDispatch = {
 };
 
 const DISPATCH_TIMEOUT_MS = 120_000;
-const WAIT_FOR_NODE_MS = 500;
 
 function parseMessage(raw: string): Record<string, unknown> | null {
   try {
@@ -59,7 +58,6 @@ export class ComputeHub extends DurableObject<ComputeHubEnv> {
   private wsByNodeId = new Map<string, WebSocket>();
   private pendingJobs = new Map<string, PendingJob>();
   private dispatchQueue: QueuedDispatch[] = [];
-  private drainingQueue = false;
 
   private checkInternalSecret(request: Request): boolean {
     const expected = this.env.COMPUTE_GATEWAY_SECRET?.trim();
@@ -67,15 +65,30 @@ export class ComputeHub extends DurableObject<ComputeHubEnv> {
     return request.headers.get("X-Compute-Gateway-Secret") === expected;
   }
 
-  private pickRandomIdleNode(capability: string): { node: ConnectedNode; ws: WebSocket } | null {
+  private maxParallelForNode(node: ConnectedNode): number {
+    return Math.max(1, Math.min(256, node.cpuCores || 1));
+  }
+
+  private pickRandomAvailableNode(
+    capability: string
+  ): { node: ConnectedNode; ws: WebSocket } | null {
     const candidates: Array<{ node: ConnectedNode; ws: WebSocket }> = [];
     for (const [ws, node] of this.nodeByWs.entries()) {
-      if (node.inflight > 0) continue;
       if (!node.capabilities.includes(capability)) continue;
+      if (node.inflight >= this.maxParallelForNode(node)) continue;
       candidates.push({ node, ws });
     }
     if (candidates.length === 0) return null;
     return candidates[Math.floor(Math.random() * candidates.length)]!;
+  }
+
+  private countAvailableSlots(capability: string): number {
+    let slots = 0;
+    for (const node of this.nodeByWs.values()) {
+      if (!node.capabilities.includes(capability)) continue;
+      slots += Math.max(0, this.maxParallelForNode(node) - node.inflight);
+    }
+    return slots;
   }
 
   private countOnlineNodes(capability?: string): number {
@@ -112,7 +125,7 @@ export class ComputeHub extends DurableObject<ComputeHubEnv> {
     };
     this.nodeByWs.set(ws, node);
     this.wsByNodeId.set(meta.nodeId, ws);
-    void this.drainDispatchQueue();
+    this.pumpDispatchQueue();
   }
 
   private detachNode(ws: WebSocket): void {
@@ -135,44 +148,25 @@ export class ComputeHub extends DurableObject<ComputeHubEnv> {
     clearTimeout(pending.timeout);
     this.pendingJobs.delete(jobId);
     pending.resolve(ok, error);
-    void this.drainDispatchQueue();
+    this.pumpDispatchQueue();
   }
 
-  private async waitForIdleNode(
-    capability: string,
-    deadlineMs: number
-  ): Promise<{ node: ConnectedNode; ws: WebSocket } | null> {
-    while (Date.now() < deadlineMs) {
-      const picked = this.pickRandomIdleNode(capability);
-      if (picked) return picked;
-      if (this.countOnlineNodes(capability) === 0) {
-        return null;
-      }
-      await new Promise((r) => setTimeout(r, WAIT_FOR_NODE_MS));
-    }
-    return null;
-  }
-
-  private async executeJobOnNode(body: JobPayload): Promise<{ ok: boolean; error?: string }> {
-    const jobId = body.job_id;
-    const deadline = Date.now() + DISPATCH_TIMEOUT_MS;
-    const picked = await this.waitForIdleNode("image_convert", deadline);
-    if (!picked) {
-      if (this.countOnlineNodes("image_convert") === 0) {
-        return { ok: false, error: "down" };
-      }
-      return { ok: false, error: "timeout" };
-    }
-
-    const { node, ws } = picked;
-    node.inflight += 1;
+  private releaseNodeSlot(node: ConnectedNode, ws: WebSocket): void {
+    node.inflight = Math.max(0, node.inflight - 1);
     this.nodeByWs.set(ws, node);
+    this.pumpDispatchQueue();
+  }
+
+  private async dispatchJobOnReservedNode(
+    body: JobPayload,
+    picked: { node: ConnectedNode; ws: WebSocket }
+  ): Promise<{ ok: boolean; error?: string }> {
+    const jobId = body.job_id;
+    const { node, ws } = picked;
 
     const done = await new Promise<{ ok: boolean; error?: string }>((resolve) => {
       const timeout = setTimeout(() => {
         this.pendingJobs.delete(jobId);
-        node.inflight = Math.max(0, node.inflight - 1);
-        this.nodeByWs.set(ws, node);
         resolve({ ok: false, error: "timeout" });
       }, DISPATCH_TIMEOUT_MS);
 
@@ -198,30 +192,42 @@ export class ComputeHub extends DurableObject<ComputeHubEnv> {
       );
     });
 
-    node.inflight = Math.max(0, node.inflight - 1);
-    this.nodeByWs.set(ws, node);
-    return done;
+    try {
+      return await done;
+    } finally {
+      this.releaseNodeSlot(node, ws);
+    }
   }
 
   private enqueueDispatch(body: JobPayload): Promise<{ ok: boolean; error?: string }> {
     return new Promise((settle) => {
       this.dispatchQueue.push({ body, settle });
-      void this.drainDispatchQueue();
+      this.pumpDispatchQueue();
     });
   }
 
-  private async drainDispatchQueue(): Promise<void> {
-    if (this.drainingQueue) return;
-    this.drainingQueue = true;
+  /** ノードに空きコアがある限りキューからジョブを並列送出 */
+  private pumpDispatchQueue(): void {
+    while (this.dispatchQueue.length > 0) {
+      const picked = this.pickRandomAvailableNode("image_convert");
+      if (!picked) break;
+      picked.node.inflight += 1;
+      this.nodeByWs.set(picked.ws, picked.node);
+      const item = this.dispatchQueue.shift()!;
+      void this.runQueuedDispatchOnNode(item, picked);
+    }
+  }
+
+  private async runQueuedDispatchOnNode(
+    item: QueuedDispatch,
+    picked: { node: ConnectedNode; ws: WebSocket }
+  ): Promise<void> {
     try {
-      while (this.dispatchQueue.length > 0) {
-        const item = this.dispatchQueue[0]!;
-        const result = await this.executeJobOnNode(item.body);
-        item.settle(result);
-        this.dispatchQueue.shift();
-      }
-    } finally {
-      this.drainingQueue = false;
+      const result = await this.dispatchJobOnReservedNode(item.body, picked);
+      item.settle(result);
+    } catch {
+      item.settle({ ok: false, error: "dispatch failed" });
+      this.releaseNodeSlot(picked.node, picked.ws);
     }
   }
 
@@ -240,10 +246,12 @@ export class ComputeHub extends DurableObject<ComputeHubEnv> {
       }
       const capability = body.capability?.trim() || "image_convert";
       const online = this.countOnlineNodes(capability);
+      const capabilityKey = capability || "image_convert";
       return Response.json({
         available: online > 0,
         online_nodes: online,
         queued: this.dispatchQueue.length,
+        available_slots: this.countAvailableSlots(capabilityKey),
       });
     }
 

@@ -11,6 +11,17 @@ const AGENT_VERSION = process.env.AGENT_VERSION || "0.1.0";
 const BASE_URL = (process.env.SCIENCEHUB_BASE_URL || "").replace(/\/$/, "");
 const TOKEN = process.env.COMPUTE_NODE_TOKEN?.trim() || "";
 const CPU_CORES = Number(process.env.COMPUTE_CPU_CORES) || os.cpus().length;
+const MAX_PARALLEL = Math.max(
+  1,
+  Math.min(
+    256,
+    Number(process.env.COMPUTE_MAX_PARALLEL) || CPU_CORES || 16
+  )
+);
+
+/** @type {Array<{ job: object, token: string, ws: import('ws') }>} */
+const jobQueue = [];
+let jobsRunning = 0;
 
 if (!BASE_URL) {
   console.error("SCIENCEHUB_BASE_URL is required");
@@ -112,6 +123,43 @@ async function convertImage(buffer, job) {
   return pipeline.jpeg({ quality, mozjpeg: true }).toBuffer();
 }
 
+function pumpJobQueue() {
+  while (jobsRunning < MAX_PARALLEL && jobQueue.length > 0) {
+    const item = jobQueue.shift();
+    if (!item) return;
+    jobsRunning += 1;
+    void runQueuedJob(item).finally(() => {
+      jobsRunning -= 1;
+      pumpJobQueue();
+    });
+  }
+}
+
+async function runQueuedJob({ job, token, ws }) {
+  const jobId = job.job_id;
+  const audit = auditMetaFromJob(job);
+  await writeConvertAudit(audit, "変換を試行");
+  log(`job ${jobId} started (${jobsRunning}/${MAX_PARALLEL} slots)`);
+  try {
+    await handleJob(job, token);
+    ws.send(JSON.stringify({ type: "job_done", job_id: jobId, ok: true }));
+    await writeConvertAudit(audit, "変換完了");
+    log(`job ${jobId} done`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "convert failed";
+    ws.send(
+      JSON.stringify({
+        type: "job_done",
+        job_id: jobId,
+        ok: false,
+        error: message,
+      })
+    );
+    await writeConvertAudit(audit, "変換失敗", message);
+    log(`job ${jobId} failed:`, message);
+  }
+}
+
 async function handleJob(job, token) {
   const relayHeaders =
     job.input_url.includes("/api/compute/agent/jobs/")
@@ -159,28 +207,8 @@ function connectWebSocket(wsUrl, token) {
     }
     if (data.type !== "job_assign") return;
 
-    const jobId = data.job_id;
-    const audit = auditMetaFromJob(data);
-    await writeConvertAudit(audit, "変換を試行");
-    log(`job ${jobId} started`);
-    try {
-      await handleJob(data, token);
-      ws.send(JSON.stringify({ type: "job_done", job_id: jobId, ok: true }));
-      await writeConvertAudit(audit, "変換完了");
-      log(`job ${jobId} done`);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "convert failed";
-      ws.send(
-        JSON.stringify({
-          type: "job_done",
-          job_id: jobId,
-          ok: false,
-          error: message,
-        })
-      );
-      await writeConvertAudit(audit, "変換失敗", message);
-      log(`job ${jobId} failed:`, message);
-    }
+    jobQueue.push({ job: data, token, ws });
+    pumpJobQueue();
   });
 
   ws.on("close", () => {
@@ -200,7 +228,7 @@ async function main() {
   }
 
   const config = await loadAgentConfig(TOKEN);
-  log(`Node ${config.display_name} (${config.node_id})`);
+  log(`Node ${config.display_name} (${config.node_id}), max parallel jobs: ${MAX_PARALLEL}`);
   connectWebSocket(config.ws_url, TOKEN);
 }
 

@@ -18,6 +18,9 @@ export const COMPUTE_NODE_ONLINE_GRACE_MS = 90_000;
 /** 同期画像変換の Hub → Gateway タイムアウト（秒） */
 export const COMPUTE_IMAGE_DISPATCH_TIMEOUT_SEC = 120;
 
+/** Hub / ゲートウェイで同時に走らせるサーバー変換数（Agent のコア数と揃える） */
+export const SERVER_IMAGE_CONVERT_PARALLEL = 16;
+
 export const COMPUTE_IMAGE_CONVERT_DOWN_MESSAGE =
   "画像変換用サーバーがダウン";
 

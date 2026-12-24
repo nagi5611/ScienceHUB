@@ -26,15 +26,27 @@ export interface DispatchServerImageConvertParams {
   requestedAt?: string;
 }
 
-/** self-hosted Compute Agent で HEIC 等を変換 */
-export async function dispatchServerImageConvertViaCompute(
+export type ServerImageConvertOk = {
+  ok: true;
+  body: ArrayBuffer;
+  mime: string;
+};
+
+export type ServerImageConvertFail = {
+  ok: false;
+  error: string;
+  status: number;
+};
+
+/** self-hosted Compute Agent で HEIC 等を変換（バイナリ返却） */
+export async function convertServerImageViaCompute(
   env: Env,
   params: DispatchServerImageConvertParams,
   hubOrigin: string
-): Promise<Response> {
+): Promise<ServerImageConvertOk | ServerImageConvertFail> {
   const capacity = await queryImageConvertCapacity(env);
   if (!capacity.ok || !capacity.available) {
-    return Response.json({ error: COMPUTE_IMAGE_CONVERT_DOWN_MESSAGE }, { status: 503 });
+    return { ok: false, error: COMPUTE_IMAGE_CONVERT_DOWN_MESSAGE, status: 503 };
   }
 
   const jobId = createComputeJobId();
@@ -67,28 +79,41 @@ export async function dispatchServerImageConvertViaCompute(
     });
 
     if (!dispatched.ok) {
-      return Response.json({ error: dispatched.error }, { status: dispatched.status });
+      return { ok: false, error: dispatched.error, status: dispatched.status };
     }
 
     const output = await env.FILES.get(outputKey);
     if (!output) {
-      return Response.json({ error: "変換結果が見つかりません" }, { status: 502 });
+      return { ok: false, error: "変換結果が見つかりません", status: 502 };
     }
 
     const body = await output.arrayBuffer();
     if (!body.byteLength) {
-      return Response.json({ error: "変換結果が空です" }, { status: 502 });
+      return { ok: false, error: "変換結果が空です", status: 502 };
     }
 
-    return new Response(body, {
-      headers: {
-        "Content-Type": mime,
-        "Cache-Control": "private, no-store",
-      },
-    });
+    return { ok: true, body, mime };
   } finally {
     if (inputKey || outputKey) {
       await deleteComputeJobObjects(env, inputKey, outputKey);
     }
   }
+}
+
+/** self-hosted Compute Agent で HEIC 等を変換 */
+export async function dispatchServerImageConvertViaCompute(
+  env: Env,
+  params: DispatchServerImageConvertParams,
+  hubOrigin: string
+): Promise<Response> {
+  const result = await convertServerImageViaCompute(env, params, hubOrigin);
+  if (!result.ok) {
+    return Response.json({ error: result.error }, { status: result.status });
+  }
+  return new Response(result.body, {
+    headers: {
+      "Content-Type": result.mime,
+      "Cache-Control": "private, no-store",
+    },
+  });
 }

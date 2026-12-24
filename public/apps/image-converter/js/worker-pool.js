@@ -4,8 +4,7 @@
 
 export const WORKER_POOL_SIZE = 64;
 
-/** サーバー変換（HEIC 等）の同時 API 数（ブラウザ接続上限・1 Agent 向け） */
-/** CF Images / Compute ともに同時リクエスト過多で失敗しやすいため 1 に制限 */
+/** 単体再変換用（一括変換は convert-batch API） */
 export const SERVER_CONVERT_CONCURRENCY = 1;
 
 export class WorkerPool {

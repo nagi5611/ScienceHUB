@@ -10,7 +10,6 @@ import { canUserAccessApp } from "../../lib/apps";
 import {
   IMAGE_CONVERTER_APP_SLUG,
   MAX_SERVER_CONVERT_BYTES,
-  getServerOutputMime,
   isServerConvertFile,
   parseServerOutputFormat,
 } from "../../lib/image-converter/cloudflare-images";
@@ -99,41 +98,24 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     );
   }
 
-  const forwardForm = new FormData();
-  forwardForm.append("file", file);
-  forwardForm.append("format", format);
-  forwardForm.append("quality", String(formData.get("quality") ?? 85));
-  forwardForm.append("maxEdge", String(formData.get("maxEdge") ?? 0));
-
-  const headers = new Headers();
-  const secret = context.env.IMAGE_CONVERTER_WORKER_SECRET?.trim();
-  if (secret) {
-    headers.set("X-Image-Converter-Secret", secret);
-  }
-
-  const workerResponse = await context.env.IMAGE_CONVERTER!.fetch(
-    new Request("https://image-converter/convert", {
-      method: "POST",
-      headers,
-      body: forwardForm,
-    })
+  const qualityNum = Number(formData.get("quality") ?? 85);
+  const maxEdgeNum = Number(formData.get("maxEdge") ?? 0);
+  const { convertServerImageViaCloudflareWorker } = await import(
+    "../../lib/image-converter/server-convert-cf"
   );
-
-  if (!workerResponse.ok) {
-    let message = "Cloudflare Images での変換に失敗しました";
-    try {
-      const data = (await workerResponse.json()) as { error?: string };
-      if (data.error) message = data.error;
-    } catch {
-      /* ignore */
-    }
-    return jsonError(message, workerResponse.status === 401 ? 502 : workerResponse.status);
+  const result = await convertServerImageViaCloudflareWorker(
+    context.env,
+    file,
+    format,
+    Number.isFinite(qualityNum) ? qualityNum : 85,
+    Number.isFinite(maxEdgeNum) ? maxEdgeNum : 0
+  );
+  if (!result.ok) {
+    return jsonError(result.error, result.status);
   }
-
-  const body = await workerResponse.arrayBuffer();
-  return new Response(body, {
+  return new Response(result.body, {
     headers: {
-      "Content-Type": getServerOutputMime(format),
+      "Content-Type": result.mime,
       "Cache-Control": "private, no-store",
     },
   });

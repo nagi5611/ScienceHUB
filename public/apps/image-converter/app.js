@@ -20,6 +20,9 @@ import {
 import { assignUniqueNames, downloadResultBundle, downloadOpfsFrameBundle, buildResultZipBlob, buildOpfsZipBlob, buildZipFilename } from "./js/download-bundle.js";
 import { mapPool } from "./js/async-pool.js";
 import { SERVER_CONVERT_CONCURRENCY, WORKER_POOL_SIZE } from "./js/worker-pool.js";
+import { convertServerImageBatch } from "./js/convert-server-batch.js";
+import { convertImageToRaster } from "./js/convert-special.js";
+import { isCanvasRasterFormat } from "./js/convert-core.js";
 import { createCloudSaveModal } from "../../js/cloud-save-modal.js";
 import { createCloudOpenModal } from "../../js/cloud-open-modal.js";
 import { fetchDownloadBlob } from "../cloud-storage/js/api.js";
@@ -767,6 +770,94 @@ async function reconvertEntry(id) {
   }
 }
 
+/** サーバー API のラスタ出力形式 */
+function serverRasterFormat(format) {
+  if (isCanvasRasterFormat(format)) {
+    return format;
+  }
+  return "png";
+}
+
+/**
+ * HEIC 等を一括アップロードし Hub / Agent で並列キュー変換
+ * @param {Array<{ file: File, id: string, status?: string, error?: string, results?: unknown, convertProgress?: unknown }>} targets
+ */
+async function runServerImageBatch(targets, options, { reportProgress, onSuccess, onError }) {
+  for (const entry of targets) {
+    entry.status = "converting";
+  }
+  reportProgress();
+
+  const remoteFormat = serverRasterFormat(options.format);
+  const files = targets.map((entry) => entry.file);
+
+  try {
+    await convertServerImageBatch(
+      files,
+      {
+        format: remoteFormat,
+        quality: options.quality,
+        maxEdge: options.maxEdge,
+      },
+      {
+        onResult: async (index, result) => {
+        const entry = targets[index];
+        if (!entry) return;
+        try {
+          if (!result.ok) {
+            throw new Error(result.error);
+          }
+          let blob = result.blob;
+          if (options.format !== remoteFormat) {
+            blob = await convertImageToRaster(new Blob([blob], { type: result.mime }), {
+              ...options,
+              maxEdge: 0,
+            });
+          }
+          entry.status = "done";
+          entry.results = [
+            {
+              blob,
+              name: buildOutputFilename(entry.file.name, options.format),
+            },
+          ];
+          entry.convertProgress = undefined;
+          onSuccess();
+        } catch (error) {
+          entry.status = "error";
+          entry.error = error instanceof Error ? error.message : "変換に失敗しました";
+          entry.convertProgress = undefined;
+          onError();
+        }
+        reportProgress();
+      },
+    },
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "サーバー一括変換に失敗しました";
+    for (const entry of targets) {
+      if (entry.status === "converting") {
+        entry.status = "error";
+        entry.error = message;
+        entry.convertProgress = undefined;
+        onError();
+      }
+    }
+    reportProgress();
+    return;
+  }
+
+  for (const entry of targets) {
+    if (entry.status === "converting") {
+      entry.status = "error";
+      entry.error = "変換結果がありません";
+      entry.convertProgress = undefined;
+      onError();
+    }
+  }
+  reportProgress();
+}
+
 /** サーバー変換対象の合計サイズ上限（5GB） */
 function validateServerImageBatchSize(targets) {
   const serverTargets = targets.filter((entry) => entry.inputKind === "server-image");
@@ -843,7 +934,16 @@ async function convertAll() {
   };
 
   if (serverImageTargets.length > 0) {
-    await runImagePool(serverImageTargets, SERVER_CONVERT_CONCURRENCY);
+    showConvertOverlay("サーバーへ送信中…", 8);
+    await runServerImageBatch(serverImageTargets, options, {
+      reportProgress,
+      onSuccess: () => {
+        doneCount += 1;
+      },
+      onError: () => {
+        errorCount += 1;
+      },
+    });
   }
   if (localImageTargets.length > 0) {
     await runImagePool(localImageTargets, WORKER_POOL_SIZE);

@@ -67,8 +67,10 @@ sudo docker run --rm --network host \
 
 ## 複数枚のサーバー変換
 
-- クライアントは **サーバー変換（HEIC 等）のみ** 同時 1 件ずつ API を叩きます（ブラウザ接続上限・CF Images 過負荷を避ける）。
-- `compute-gateway` は **FIFO キュー** で 1 Agent あたり 1 job ずつ割り当てます。枚数が多いと順番待ちになりますが、失敗は減ります。
+- 一括変換時、クライアントは **`POST /api/image-converter/convert-batch`** で全ファイルを一度にアップロードします。
+- Hub は最大 **16 並列**（`SERVER_IMAGE_CONVERT_PARALLEL`）で R2 staging + ゲートウェイ dispatch を実行します。
+- `compute-gateway` は **FIFO キュー** で、Agent の **CPU コア数（`cpu_cores`）** まで同時ジョブを割り当て、溢れは待ち行列に入ります。
+- Agent は `COMPUTE_MAX_PARALLEL` / `COMPUTE_CPU_CORES`（既定 16）までローカルでもキュー実行します。
 - エラーに `IMAGES_TRANSFORM_ERROR` が含まれる場合は **Cloudflare Images 経路** です。Compute を使うには Agent をオンラインにしたうえで `COMPUTE_IMAGE_CONVERT_ENABLED=1` にしてください。
 
 ## Agent 側の監査ログ
