@@ -1,7 +1,13 @@
 FROM node:20-bookworm-slim
 
+# iPhone HEIC は HEVC 圧縮のため libde265 プラグインが必須（無いと sharp/libvips が 11.6003 で失敗）
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends libvips42 libheif1 ca-certificates \
+  && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    libvips42 \
+    libheif1 \
+    libde265-0 \
+    libheif-plugin-libde265 \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

@@ -56,5 +56,6 @@ Hub（Pages）と `compute-gateway` を新しい版に更新しないと、ユ�
 
 ## トラブルシュート
 
+- HEIC で `HEVC ... libde265` → イメージが古い。**`docker compose build --no-cache && docker compose up -d`**（Dockerfile に `libheif-plugin-libde265` を含む）
 - 画像変換アプリで「画像変換用サーバーがダウン」→ Agent がオフライン。ログと管理画面のオンライン表示を確認
 - WebSocket 失敗 → ファイアウォールで 443 アウトバウンドを許可
