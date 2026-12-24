@@ -1,0 +1,102 @@
+/**
+ * iPhone HEIC/HEIF — システム libvips + libheif/libde265（sharp 同梱 libheif は HEVC 非対応）
+ */
+
+import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { readFile, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import sharp from "sharp";
+
+const execFileAsync = promisify(execFile);
+
+const HEIF_EXT = new Set(["heic", "heif", "hif"]);
+
+/** @param {{ input_ext?: string }} job */
+export function isHeifConvertJob(job) {
+  const ext = String(job.input_ext || "")
+    .toLowerCase()
+    .replace(/^\./, "");
+  return HEIF_EXT.has(ext);
+}
+
+async function runVips(args) {
+  await execFileAsync("vips", args, {
+    env: {
+      ...process.env,
+      LIBHEIF_PLUGIN_PATH:
+        process.env.LIBHEIF_PLUGIN_PATH || "/usr/lib/x86_64-linux-gnu/libheif",
+    },
+    maxBuffer: 64 * 1024 * 1024,
+  });
+}
+
+async function cleanup(paths) {
+  await Promise.all(paths.map((p) => unlink(p).catch(() => {})));
+}
+
+/**
+ * @param {Buffer} buffer
+ * @param {{ format?: string, quality?: number, max_edge?: number, input_ext?: string }} job
+ * @returns {Promise<Buffer>}
+ */
+export async function convertHeifWithSystemVips(buffer, job) {
+  const id = randomBytes(8).toString("hex");
+  const ext =
+    String(job.input_ext || "heic")
+      .toLowerCase()
+      .replace(/^\./, "") || "heic";
+  const format = String(job.format || "jpeg");
+  const quality = Math.min(100, Math.max(40, Number(job.quality) || 85));
+  const maxEdge = Number(job.max_edge) || 0;
+
+  const inp = join(tmpdir(), `shcn-${id}.${ext}`);
+  const workJpeg = join(tmpdir(), `shcn-${id}-work.jpg`);
+  const outPath = join(tmpdir(), `shcn-${id}-out`);
+
+  await writeFile(inp, buffer);
+  const temps = [inp, workJpeg];
+
+  try {
+    if (maxEdge > 0) {
+      await runVips([
+        "thumbnail",
+        inp,
+        workJpeg,
+        String(maxEdge),
+        "--size",
+        "down",
+      ]);
+    } else {
+      await runVips(["jpegsave", inp, workJpeg, "--Q", String(quality), "--strip"]);
+    }
+
+    const jpegSource = workJpeg;
+
+    if (format === "jpeg") {
+      if (maxEdge > 0) {
+        const finalJpeg = `${outPath}.jpg`;
+        temps.push(finalJpeg);
+        await runVips(["jpegsave", jpegSource, finalJpeg, "--Q", String(quality), "--strip"]);
+        return readFile(finalJpeg);
+      }
+      return readFile(jpegSource);
+    }
+
+    let pipeline = sharp(await readFile(jpegSource), { failOn: "none" });
+    if (format === "png") {
+      return pipeline.png().toBuffer();
+    }
+    if (format === "webp") {
+      return pipeline.webp({ quality }).toBuffer();
+    }
+    if (format === "avif") {
+      return pipeline.avif({ quality }).toBuffer();
+    }
+    return pipeline.jpeg({ quality, mozjpeg: true }).toBuffer();
+  } finally {
+    await cleanup(temps);
+  }
+}

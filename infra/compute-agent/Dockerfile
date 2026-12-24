@@ -16,10 +16,13 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends \
     nodejs \
     libvips42t64 \
+    libvips-tools \
     libheif1 \
     libde265-0 \
     libheif-plugin-libde265 \
   && rm -rf /var/lib/apt/lists/*
+
+ENV LIBHEIF_PLUGIN_PATH=/usr/lib/x86_64-linux-gnu/libheif
 
 WORKDIR /app
 COPY package.json package-lock.json* ./

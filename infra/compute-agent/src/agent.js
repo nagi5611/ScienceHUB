@@ -6,6 +6,7 @@ import os from "node:os";
 import sharp from "sharp";
 import WebSocket from "ws";
 import { auditMetaFromJob, writeConvertAudit } from "./audit-log.js";
+import { convertHeifWithSystemVips, isHeifConvertJob } from "./convert-vips.js";
 
 const AGENT_VERSION = process.env.AGENT_VERSION || "0.1.0";
 const BASE_URL = (process.env.SCIENCEHUB_BASE_URL || "").replace(/\/$/, "");
@@ -95,6 +96,10 @@ async function loadAgentConfig(token) {
 }
 
 async function convertImage(buffer, job) {
+  if (isHeifConvertJob(job)) {
+    return convertHeifWithSystemVips(buffer, job);
+  }
+
   let pipeline = sharp(buffer, { failOn: "none" });
   const meta = await pipeline.metadata();
   const maxEdge = Number(job.max_edge) || 0;
