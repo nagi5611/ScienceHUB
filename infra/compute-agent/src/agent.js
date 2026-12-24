@@ -96,7 +96,7 @@ async function loadAgentConfig(token) {
 }
 
 async function convertImage(buffer, job) {
-  if (isHeifConvertJob(job)) {
+  if (isHeifConvertJob(job, buffer)) {
     return convertHeifWithSystemVips(buffer, job);
   }
 
