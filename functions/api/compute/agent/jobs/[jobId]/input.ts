@@ -28,9 +28,18 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     return jsonError("入力が見つかりません", 404);
   }
 
-  return new Response(object.body, {
+  const bytes = await object.arrayBuffer();
+  if (!bytes.byteLength) {
+    return jsonError("入力が空です", 502);
+  }
+  if (object.size > 0 && bytes.byteLength !== object.size) {
+    return jsonError("入力サイズが一致しません", 502);
+  }
+
+  return new Response(bytes, {
     headers: {
       "Content-Type": object.httpMetadata?.contentType ?? "application/octet-stream",
+      "Content-Length": String(bytes.byteLength),
       "Cache-Control": "private, no-store",
     },
   });

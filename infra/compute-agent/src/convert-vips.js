@@ -42,7 +42,8 @@ function vipsEnv() {
   return {
     ...process.env,
     LIBHEIF_PLUGIN_PATH:
-      process.env.LIBHEIF_PLUGIN_PATH || "/usr/lib/x86_64-linux-gnu/libheif",
+      process.env.LIBHEIF_PLUGIN_PATH ||
+      "/usr/lib/x86_64-linux-gnu/libheif/plugins",
   };
 }
 
@@ -100,20 +101,12 @@ export async function convertHeifWithSystemVips(buffer, job) {
         await runVips(["thumbnail", workJpeg, thumb, String(maxEdge), "--size", "down"]);
         jpegSource = thumb;
       }
-    } catch {
-      if (maxEdge > 0) {
-        await runVips([
-          "thumbnail",
-          inp,
-          workJpeg,
-          String(maxEdge),
-          "--size",
-          "down",
-        ]);
-      } else {
-        await runVips(["jpegsave", inp, workJpeg, "--Q", String(quality), "--strip"]);
-      }
-      jpegSource = workJpeg;
+    } catch (heifErr) {
+      const detail =
+        heifErr instanceof Error
+          ? heifErr.message
+          : String(heifErr ?? "heif-convert failed");
+      throw new Error(`heif-convert failed: ${detail}`);
     }
 
     if (format === "jpeg") {

@@ -9,7 +9,7 @@ services:
       COMPUTE_MAX_PARALLEL: ${COMPUTE_MAX_PARALLEL:-}
       TZ: ${TZ:-Asia/Tokyo}
       COMPUTE_AUDIT_LOG_PATH: ${COMPUTE_AUDIT_LOG_PATH:-/data/logs/image-convert.log}
-      LIBHEIF_PLUGIN_PATH: /usr/lib/x86_64-linux-gnu/libheif
+      LIBHEIF_PLUGIN_PATH: /usr/lib/x86_64-linux-gnu/libheif/plugins
     volumes:
       - compute-agent-data:/data
 

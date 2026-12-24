@@ -23,7 +23,8 @@ RUN apt-get update \
     libheif-examples \
   && rm -rf /var/lib/apt/lists/*
 
-ENV LIBHEIF_PLUGIN_PATH=/usr/lib/x86_64-linux-gnu/libheif
+# libde265 等は libheif/plugins 配下（親ディレクトリだけでは HEVC HEIC が Unsupported codec になる）
+ENV LIBHEIF_PLUGIN_PATH=/usr/lib/x86_64-linux-gnu/libheif/plugins
 
 WORKDIR /app
 COPY package.json package-lock.json* ./
