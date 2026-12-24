@@ -207,6 +207,11 @@ function connectWebSocket(wsUrl, token) {
     }
     if (data.type !== "job_assign") return;
 
+    const assignId = data.job_id || "(no-id)";
+    log(
+      `job_assign received ${assignId} queue=${jobQueue.length + 1} running=${jobsRunning}/${MAX_PARALLEL}`
+    );
+
     jobQueue.push({ job: data, token, ws });
     pumpJobQueue();
   });
