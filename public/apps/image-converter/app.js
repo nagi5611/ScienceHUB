@@ -19,7 +19,7 @@ import {
 } from "./js/convert.js";
 import { assignUniqueNames, downloadResultBundle, downloadOpfsFrameBundle, buildResultZipBlob, buildOpfsZipBlob, buildZipFilename } from "./js/download-bundle.js";
 import { mapPool } from "./js/async-pool.js";
-import { WORKER_POOL_SIZE } from "./js/worker-pool.js";
+import { SERVER_CONVERT_CONCURRENCY, WORKER_POOL_SIZE } from "./js/worker-pool.js";
 import { createCloudSaveModal } from "../../js/cloud-save-modal.js";
 import { createCloudOpenModal } from "../../js/cloud-open-modal.js";
 import { fetchDownloadBlob } from "../cloud-storage/js/api.js";
@@ -823,19 +823,31 @@ async function convertAll() {
     reportProgress();
   }
 
-  await mapPool(imageTargets, WORKER_POOL_SIZE, async (entry) => {
-    reportProgress();
-    try {
-      await runConvertEntry(entry, options);
-      doneCount += 1;
-    } catch (error) {
-      entry.status = "error";
-      entry.error = error instanceof Error ? error.message : "変換に失敗しました";
-      entry.convertProgress = undefined;
-      errorCount += 1;
-    }
-    reportProgress();
-  });
+  const serverImageTargets = imageTargets.filter((entry) => entry.inputKind === "server-image");
+  const localImageTargets = imageTargets.filter((entry) => entry.inputKind !== "server-image");
+
+  const runImagePool = async (poolTargets, concurrency) => {
+    await mapPool(poolTargets, concurrency, async (entry) => {
+      reportProgress();
+      try {
+        await runConvertEntry(entry, options);
+        doneCount += 1;
+      } catch (error) {
+        entry.status = "error";
+        entry.error = error instanceof Error ? error.message : "変換に失敗しました";
+        entry.convertProgress = undefined;
+        errorCount += 1;
+      }
+      reportProgress();
+    });
+  };
+
+  if (serverImageTargets.length > 0) {
+    await runImagePool(serverImageTargets, SERVER_CONVERT_CONCURRENCY);
+  }
+  if (localImageTargets.length > 0) {
+    await runImagePool(localImageTargets, WORKER_POOL_SIZE);
+  }
 
   dedupeAllResultNames();
   setBatchConverting(false);

@@ -34,7 +34,13 @@ type PendingJob = {
   timeout: ReturnType<typeof setTimeout>;
 };
 
+type QueuedDispatch = {
+  body: JobPayload;
+  settle: (result: { ok: boolean; error?: string }) => void;
+};
+
 const DISPATCH_TIMEOUT_MS = 120_000;
+const WAIT_FOR_NODE_MS = 500;
 
 function parseMessage(raw: string): Record<string, unknown> | null {
   try {
@@ -49,6 +55,8 @@ export class ComputeHub extends DurableObject<ComputeHubEnv> {
   private nodeByWs = new Map<WebSocket, ConnectedNode>();
   private wsByNodeId = new Map<string, WebSocket>();
   private pendingJobs = new Map<string, PendingJob>();
+  private dispatchQueue: QueuedDispatch[] = [];
+  private drainingQueue = false;
 
   private checkInternalSecret(request: Request): boolean {
     const expected = this.env.COMPUTE_GATEWAY_SECRET?.trim();
@@ -56,12 +64,12 @@ export class ComputeHub extends DurableObject<ComputeHubEnv> {
     return request.headers.get("X-Compute-Gateway-Secret") === expected;
   }
 
-  private pickRandomNode(capability: string): ConnectedNode | null {
-    const candidates: ConnectedNode[] = [];
-    for (const node of this.nodeByWs.values()) {
+  private pickRandomIdleNode(capability: string): { node: ConnectedNode; ws: WebSocket } | null {
+    const candidates: Array<{ node: ConnectedNode; ws: WebSocket }> = [];
+    for (const [ws, node] of this.nodeByWs.entries()) {
       if (node.inflight > 0) continue;
       if (!node.capabilities.includes(capability)) continue;
-      candidates.push(node);
+      candidates.push({ node, ws });
     }
     if (candidates.length === 0) return null;
     return candidates[Math.floor(Math.random() * candidates.length)]!;
@@ -101,6 +109,7 @@ export class ComputeHub extends DurableObject<ComputeHubEnv> {
     };
     this.nodeByWs.set(ws, node);
     this.wsByNodeId.set(meta.nodeId, ws);
+    void this.drainDispatchQueue();
   }
 
   private detachNode(ws: WebSocket): void {
@@ -123,6 +132,91 @@ export class ComputeHub extends DurableObject<ComputeHubEnv> {
     clearTimeout(pending.timeout);
     this.pendingJobs.delete(jobId);
     pending.resolve(ok, error);
+    void this.drainDispatchQueue();
+  }
+
+  private async waitForIdleNode(
+    capability: string,
+    deadlineMs: number
+  ): Promise<{ node: ConnectedNode; ws: WebSocket } | null> {
+    while (Date.now() < deadlineMs) {
+      const picked = this.pickRandomIdleNode(capability);
+      if (picked) return picked;
+      if (this.countOnlineNodes(capability) === 0) {
+        return null;
+      }
+      await new Promise((r) => setTimeout(r, WAIT_FOR_NODE_MS));
+    }
+    return null;
+  }
+
+  private async executeJobOnNode(body: JobPayload): Promise<{ ok: boolean; error?: string }> {
+    const jobId = body.job_id;
+    const deadline = Date.now() + DISPATCH_TIMEOUT_MS;
+    const picked = await this.waitForIdleNode("image_convert", deadline);
+    if (!picked) {
+      if (this.countOnlineNodes("image_convert") === 0) {
+        return { ok: false, error: "down" };
+      }
+      return { ok: false, error: "timeout" };
+    }
+
+    const { node, ws } = picked;
+    node.inflight += 1;
+    this.nodeByWs.set(ws, node);
+
+    const done = await new Promise<{ ok: boolean; error?: string }>((resolve) => {
+      const timeout = setTimeout(() => {
+        this.pendingJobs.delete(jobId);
+        node.inflight = Math.max(0, node.inflight - 1);
+        this.nodeByWs.set(ws, node);
+        resolve({ ok: false, error: "timeout" });
+      }, DISPATCH_TIMEOUT_MS);
+
+      this.pendingJobs.set(jobId, {
+        resolve: (ok, error) => resolve({ ok, error }),
+        timeout,
+      });
+
+      ws.send(
+        JSON.stringify({
+          type: "job_assign",
+          job_id: jobId,
+          input_url: body.input_url,
+          output_url: body.output_url,
+          format: body.format,
+          quality: body.quality,
+          max_edge: body.max_edge,
+          input_ext: body.input_ext,
+        })
+      );
+    });
+
+    node.inflight = Math.max(0, node.inflight - 1);
+    this.nodeByWs.set(ws, node);
+    return done;
+  }
+
+  private enqueueDispatch(body: JobPayload): Promise<{ ok: boolean; error?: string }> {
+    return new Promise((settle) => {
+      this.dispatchQueue.push({ body, settle });
+      void this.drainDispatchQueue();
+    });
+  }
+
+  private async drainDispatchQueue(): Promise<void> {
+    if (this.drainingQueue) return;
+    this.drainingQueue = true;
+    try {
+      while (this.dispatchQueue.length > 0) {
+        const item = this.dispatchQueue[0]!;
+        const result = await this.executeJobOnNode(item.body);
+        item.settle(result);
+        this.dispatchQueue.shift();
+      }
+    } finally {
+      this.drainingQueue = false;
+    }
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -140,10 +234,10 @@ export class ComputeHub extends DurableObject<ComputeHubEnv> {
       }
       const capability = body.capability?.trim() || "image_convert";
       const online = this.countOnlineNodes(capability);
-      const withCapacity = this.pickRandomNode(capability) != null;
       return Response.json({
-        available: withCapacity,
+        available: online > 0,
         online_nodes: online,
+        queued: this.dispatchQueue.length,
       });
     }
 
@@ -162,51 +256,18 @@ export class ComputeHub extends DurableObject<ComputeHubEnv> {
         return Response.json({ error: "invalid job" }, { status: 400 });
       }
 
-      const node = this.pickRandomNode("image_convert");
-      if (!node) {
-        return Response.json({ error: "画像変換用サーバーがダウン" }, { status: 503 });
-      }
-      const ws = this.wsByNodeId.get(node.nodeId);
-      if (!ws) {
+      if (this.countOnlineNodes("image_convert") === 0) {
         return Response.json({ error: "画像変換用サーバーがダウン" }, { status: 503 });
       }
 
-      node.inflight += 1;
-      this.nodeByWs.set(ws, node);
-
-      const done = await new Promise<{ ok: boolean; error?: string }>((resolve) => {
-        const timeout = setTimeout(() => {
-          this.pendingJobs.delete(jobId);
-          node.inflight = Math.max(0, node.inflight - 1);
-          this.nodeByWs.set(ws, node);
-          resolve({ ok: false, error: "timeout" });
-        }, DISPATCH_TIMEOUT_MS);
-
-        this.pendingJobs.set(jobId, {
-          resolve: (ok, error) => resolve({ ok, error }),
-          timeout,
-        });
-
-        ws.send(
-          JSON.stringify({
-            type: "job_assign",
-            job_id: jobId,
-            input_url: body.input_url,
-            output_url: body.output_url,
-            format: body.format,
-            quality: body.quality,
-            max_edge: body.max_edge,
-            input_ext: body.input_ext,
-          })
-        );
-      });
-
-      node.inflight = Math.max(0, node.inflight - 1);
-      this.nodeByWs.set(ws, node);
+      const done = await this.enqueueDispatch(body);
 
       if (!done.ok) {
         if (done.error === "timeout") {
           return Response.json({ error: "変換がタイムアウトしました" }, { status: 504 });
+        }
+        if (done.error === "down") {
+          return Response.json({ error: "画像変換用サーバーがダウン" }, { status: 503 });
         }
         return Response.json(
           { error: done.error || "変換に失敗しました" },
