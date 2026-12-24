@@ -64,7 +64,8 @@ async function main() {
     .join("; ");
 
   const form = new FormData();
-  form.append("file", new Blob([heicBytes]), "sample.heic");
+  const uploadName = path.basename(HEIC);
+  form.append("file", new Blob([heicBytes]), uploadName);
   form.append("format", "jpeg");
   form.append("quality", "85");
   form.append("maxEdge", "1600");
