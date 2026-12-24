@@ -128,7 +128,9 @@ cd /opt/sciencehub-compute-agent
 docker compose build --no-cache
 ```
 
-初回ビルドは数分。`libheif` / `libvips` がイメージに入る。
+初回ビルドは数分。`libheif` / `libvips` と **iPhone HEIC 用 `libheif-plugin-libde265`** がイメージに入る（無いと HEVC エラー 11.6003）。
+
+イメージ更新時は **`docker compose build --no-cache && docker compose up -d`** を推奨。
 
 ---
 

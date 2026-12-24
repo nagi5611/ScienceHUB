@@ -1,10 +1,21 @@
-FROM node:20-bookworm-slim
+# Ubuntu 24.04: iPhone HEIC (HEVC) 用 libheif-plugin-libde265（Debian bookworm にはプラグイン RPM が無い）
+FROM ubuntu:24.04
 
-# iPhone HEIC は HEVC 圧縮のため libde265 プラグインが必須（無いと sharp/libvips が 11.6003 で失敗）
+ENV DEBIAN_FRONTEND=noninteractive
+ENV NODE_ENV=production
+ENV AGENT_VERSION=0.1.0
+
 RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
+  && mkdir -p /etc/apt/keyrings \
+  && curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
+    | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg \
+  && echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_20.x nodistro main" \
+    > /etc/apt/sources.list.d/nodesource.list \
+  && apt-get update \
   && apt-get install -y --no-install-recommends \
-    ca-certificates \
-    libvips42 \
+    nodejs \
+    libvips42t64 \
     libheif1 \
     libde265-0 \
     libheif-plugin-libde265 \
@@ -15,8 +26,5 @@ COPY package.json package-lock.json* ./
 RUN npm install --omit=dev
 
 COPY src ./src
-
-ENV NODE_ENV=production
-ENV AGENT_VERSION=0.1.0
 
 CMD ["node", "src/agent.js"]
