@@ -18,6 +18,12 @@ interface ConnectedNode {
   inflight: number;
 }
 
+type NodeWsAttachment = {
+  nodeId: string;
+  capabilities: string[];
+  cpuCores: number;
+};
+
 type JobPayload = {
   type: "image_convert";
   job_id: string;
@@ -72,6 +78,7 @@ export class ComputeHub extends DurableObject<ComputeHubEnv> {
   private pickRandomAvailableNode(
     capability: string
   ): { node: ConnectedNode; ws: WebSocket } | null {
+    this.rehydrateWebSocketNodes();
     const candidates: Array<{ node: ConnectedNode; ws: WebSocket }> = [];
     for (const [ws, node] of this.nodeByWs.entries()) {
       if (!node.capabilities.includes(capability)) continue;
@@ -83,6 +90,7 @@ export class ComputeHub extends DurableObject<ComputeHubEnv> {
   }
 
   private countAvailableSlots(capability: string): number {
+    this.rehydrateWebSocketNodes();
     let slots = 0;
     for (const node of this.nodeByWs.values()) {
       if (!node.capabilities.includes(capability)) continue;
@@ -91,7 +99,21 @@ export class ComputeHub extends DurableObject<ComputeHubEnv> {
     return slots;
   }
 
+  /** HTTP 復帰時に WebSocket attachment からノード表を再構築 */
+  private rehydrateWebSocketNodes(): void {
+    const getSockets = (
+      this.ctx as { getWebSockets?: () => WebSocket[] }
+    ).getWebSockets;
+    if (typeof getSockets !== "function") {
+      return;
+    }
+    for (const ws of getSockets.call(this.ctx)) {
+      this.ensureNodeFromWebSocket(ws);
+    }
+  }
+
   private countOnlineNodes(capability?: string): number {
+    this.rehydrateWebSocketNodes();
     let n = 0;
     for (const node of this.nodeByWs.values()) {
       if (capability && !node.capabilities.includes(capability)) continue;
@@ -104,9 +126,43 @@ export class ComputeHub extends DurableObject<ComputeHubEnv> {
     return this.nodeByWs.get(ws);
   }
 
+  /** DO 休眠後に in-memory マップが消えた WebSocket を attachment から復元 */
+  private ensureNodeFromWebSocket(ws: WebSocket): ConnectedNode | undefined {
+    const existing = this.nodeByWs.get(ws);
+    if (existing) return existing;
+
+    let attachment: unknown;
+    try {
+      attachment = ws.deserializeAttachment();
+    } catch {
+      attachment = null;
+    }
+    if (!attachment || typeof attachment !== "object") {
+      return undefined;
+    }
+    const meta = attachment as NodeWsAttachment;
+    if (!meta.nodeId || typeof meta.nodeId !== "string") {
+      return undefined;
+    }
+
+    this.attachNode(
+      ws,
+      {
+        nodeId: meta.nodeId,
+        capabilities: Array.isArray(meta.capabilities)
+          ? meta.capabilities.filter((x): x is string => typeof x === "string")
+          : ["image_convert"],
+        cpuCores: Math.max(1, Number(meta.cpuCores) || 1),
+      },
+      { skipSerialize: true }
+    );
+    return this.nodeByWs.get(ws);
+  }
+
   private attachNode(
     ws: WebSocket,
-    meta: { nodeId: string; capabilities: string[]; cpuCores: number }
+    meta: { nodeId: string; capabilities: string[]; cpuCores: number },
+    options?: { skipSerialize?: boolean }
   ): void {
     const old = this.wsByNodeId.get(meta.nodeId);
     if (old && old !== ws) {
@@ -125,6 +181,17 @@ export class ComputeHub extends DurableObject<ComputeHubEnv> {
     };
     this.nodeByWs.set(ws, node);
     this.wsByNodeId.set(meta.nodeId, ws);
+    if (!options?.skipSerialize) {
+      try {
+        ws.serializeAttachment({
+          nodeId: meta.nodeId,
+          capabilities: meta.capabilities,
+          cpuCores: meta.cpuCores,
+        } satisfies NodeWsAttachment);
+      } catch {
+        /* ignore */
+      }
+    }
     this.pumpDispatchQueue();
   }
 
@@ -336,8 +403,15 @@ export class ComputeHub extends DurableObject<ComputeHubEnv> {
     const data = parseMessage(text);
     if (!data || typeof data.type !== "string") return;
 
-    const node = this.findNodeByWs(ws);
-    if (!node) return;
+    let node = this.ensureNodeFromWebSocket(ws);
+    if (!node) {
+      try {
+        ws.close(1011, "reconnect");
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
 
     if (data.type === "heartbeat") {
       await this.touchLastSeen(node.nodeId);
@@ -356,10 +430,12 @@ export class ComputeHub extends DurableObject<ComputeHubEnv> {
   }
 
   async webSocketClose(ws: WebSocket): Promise<void> {
+    this.ensureNodeFromWebSocket(ws);
     this.detachNode(ws);
   }
 
   async webSocketError(ws: WebSocket): Promise<void> {
+    this.ensureNodeFromWebSocket(ws);
     this.detachNode(ws);
   }
 }

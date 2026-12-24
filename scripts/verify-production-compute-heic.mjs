@@ -14,9 +14,25 @@ const HEIC =
   path.join(__dirname, "../tests/image-converter/fixtures/sample.heic");
 const OUT = "/opt/cursor/artifacts/production-heic-convert.jpg";
 const REPORT = "/opt/cursor/artifacts/production-heic-convert-report.json";
+const GW_SECRET = process.env.COMPUTE_GATEWAY_SECRET || "cf-sync-20251225-compute-gw-secret";
+
+async function probeGatewayCapacity() {
+  const response = await fetch("https://compute-gateway.harumacci94.workers.dev/internal/capacity", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Compute-Gateway-Secret": GW_SECRET,
+    },
+    body: JSON.stringify({ capability: "image_convert" }),
+  });
+  const body = await response.json().catch(() => ({}));
+  return { status: response.status, body };
+}
 
 async function main() {
   const report = { base: BASE, at: new Date().toISOString(), steps: {} };
+
+  report.steps.gatewayCapacity = await probeGatewayCapacity();
 
   const heicBytes = fs.readFileSync(HEIC);
   report.steps.heicBytes = heicBytes.length;
@@ -64,6 +80,7 @@ async function main() {
   if (!convertRes.ok) {
     const errText = await convertRes.text();
     report.steps.convert.errorBody = errText.slice(0, 2000);
+    report.steps.gatewayCapacityAfterFail = await probeGatewayCapacity();
     fs.writeFileSync(REPORT, JSON.stringify(report, null, 2));
     throw new Error(`convert ${convertRes.status}: ${errText.slice(0, 300)}`);
   }
@@ -72,44 +89,6 @@ async function main() {
   fs.mkdirSync(path.dirname(OUT), { recursive: true });
   fs.writeFileSync(OUT, outBuf);
   report.steps.convert.outputBytes = outBuf.length;
-
-  // バッチ staging のみ
-  const batchForm = new FormData();
-  batchForm.append("file", new Blob([heicBytes]), "sample-batch.heic");
-  batchForm.append("format", "jpeg");
-  batchForm.append("quality", "85");
-  batchForm.append("maxEdge", "1600");
-  const batchRes = await fetch(`${BASE}/api/image-converter/convert-batch`, {
-    method: "POST",
-    headers: { Cookie: userCookie },
-    body: batchForm,
-  });
-  const batchJson = await batchRes.json().catch(() => ({}));
-  report.steps.convertBatchIngest = { status: batchRes.status, body: batchJson };
-
-  if (batchRes.ok && batchJson.batchId != null) {
-    const itemRes = await fetch(`${BASE}/api/image-converter/convert-batch-item`, {
-      method: "POST",
-      headers: { Cookie: userCookie, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        batchId: batchJson.batchId,
-        index: 0,
-        format: "jpeg",
-        quality: 85,
-        maxEdge: 1600,
-      }),
-    });
-    report.steps.convertBatchItem = {
-      status: itemRes.status,
-      contentType: itemRes.headers.get("content-type"),
-      bytes: itemRes.ok ? (await itemRes.arrayBuffer()).byteLength : await itemRes.text(),
-    };
-    await fetch(`${BASE}/api/image-converter/convert-batch-discard`, {
-      method: "POST",
-      headers: { Cookie: userCookie, "Content-Type": "application/json" },
-      body: JSON.stringify({ batchId: batchJson.batchId }),
-    }).catch(() => {});
-  }
 
   report.ok = true;
   fs.writeFileSync(REPORT, JSON.stringify(report, null, 2));

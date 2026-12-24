@@ -3,7 +3,6 @@
  */
 
 import type { Env } from "../../../lib/types";
-import { jsonError } from "../../../lib/types";
 import { queryImageConvertCapacity } from "../../../lib/compute/gateway-client";
 import { isComputeImageConvertEnabled } from "../../../lib/compute/gateway-client";
 import { listComputeNodes } from "../../../lib/compute/nodes";
