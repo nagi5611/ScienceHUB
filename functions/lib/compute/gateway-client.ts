@@ -45,6 +45,10 @@ export interface DispatchImageConvertParams {
   quality: number;
   maxEdge: number;
   inputExt?: string;
+  /** 監査ログ用（Compute Agent 側ファイル出力） */
+  sourceFilename?: string;
+  requestedByLabel?: string;
+  requestedAt?: string;
 }
 
 export interface GatewayCapacityResult {
@@ -110,6 +114,9 @@ export async function dispatchImageConvertJob(
         quality: params.quality,
         max_edge: params.maxEdge,
         input_ext: params.inputExt ?? "",
+        source_filename: params.sourceFilename ?? "",
+        requested_by_label: params.requestedByLabel ?? "",
+        requested_at: params.requestedAt ?? "",
       }),
       signal: controller.signal,
     });

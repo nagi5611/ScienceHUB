@@ -20,6 +20,10 @@ import {
   isComputeImageConvertEnabled,
 } from "../../lib/compute/gateway-client";
 import { COMPUTE_IMAGE_CONVERT_DOWN_MESSAGE } from "../../lib/compute/constants";
+import {
+  buildComputeConvertRequestedByLabel,
+  sanitizeComputeConvertFilename,
+} from "../../lib/compute/audit-label";
 
 /** POST /api/image-converter/convert */
 export const onRequestPost: PagesFunction<Env> = async (context) => {
@@ -87,6 +91,9 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         format,
         quality: Number.isFinite(quality) ? quality : 85,
         maxEdge: Number.isFinite(maxEdge) ? maxEdge : 0,
+        sourceFilename: sanitizeComputeConvertFilename(file.name),
+        requestedByLabel: buildComputeConvertRequestedByLabel(auth),
+        requestedAt: new Date().toISOString(),
       },
       hubOrigin
     );

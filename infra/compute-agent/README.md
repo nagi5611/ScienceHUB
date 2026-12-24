@@ -33,6 +33,25 @@ docker compose up -d
 | `SCIENCEHUB_BASE_URL` | Hub のオリジン（必須） |
 | `COMPUTE_NODE_TOKEN` | 承認後に発行されるノードトークン |
 | `COMPUTE_CPU_CORES` | 報告用 vCPU 数（省略時はホスト CPU 数） |
+| `TZ` | 監査ログの時刻（既定 `Asia/Tokyo`） |
+| `COMPUTE_AUDIT_LOG_PATH` | 変換監査ログ（既定 `/data/logs/image-convert.log`） |
+
+## 変換監査ログ
+
+各ジョブごとに **誰が・いつ・どのファイル名** で変換を試行したかを、ボリューム `compute-agent-data` 内のファイルに追記します。
+
+```bash
+docker compose exec compute-agent tail -f /data/logs/image-convert.log
+```
+
+例（タブ区切り）:
+
+```text
+2026-12-25 12:48:30	田中太郎 (tanaka)	IMG_7937.HEIC	変換を試行 hub受付=2026-12-25T03:48:30.123Z job=cmp_...
+2026-12-25 12:48:35	田中太郎 (tanaka)	IMG_7937.HEIC	変換完了 hub受付=... job=cmp_...
+```
+
+Hub（Pages）と `compute-gateway` を新しい版に更新しないと、ユーザー名・ファイル名が空で `（ユーザー不明）` になることがあります。Agent イメージは `docker compose up --build -d` で再ビルドしてください。
 
 ## トラブルシュート
 

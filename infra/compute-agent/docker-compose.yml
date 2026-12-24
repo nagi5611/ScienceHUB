@@ -6,6 +6,8 @@ services:
       SCIENCEHUB_BASE_URL: ${SCIENCEHUB_BASE_URL:?set SCIENCEHUB_BASE_URL}
       COMPUTE_NODE_TOKEN: ${COMPUTE_NODE_TOKEN:-}
       COMPUTE_CPU_CORES: ${COMPUTE_CPU_CORES:-}
+      TZ: ${TZ:-Asia/Tokyo}
+      COMPUTE_AUDIT_LOG_PATH: ${COMPUTE_AUDIT_LOG_PATH:-/data/logs/image-convert.log}
     volumes:
       - compute-agent-data:/data
 

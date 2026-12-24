@@ -5,6 +5,7 @@
 import os from "node:os";
 import sharp from "sharp";
 import WebSocket from "ws";
+import { auditMetaFromJob, writeConvertAudit } from "./audit-log.js";
 
 const AGENT_VERSION = process.env.AGENT_VERSION || "0.1.0";
 const BASE_URL = (process.env.SCIENCEHUB_BASE_URL || "").replace(/\/$/, "");
@@ -159,10 +160,13 @@ function connectWebSocket(wsUrl, token) {
     if (data.type !== "job_assign") return;
 
     const jobId = data.job_id;
+    const audit = auditMetaFromJob(data);
+    await writeConvertAudit(audit, "変換を試行");
     log(`job ${jobId} started`);
     try {
       await handleJob(data, token);
       ws.send(JSON.stringify({ type: "job_done", job_id: jobId, ok: true }));
+      await writeConvertAudit(audit, "変換完了");
       log(`job ${jobId} done`);
     } catch (error) {
       const message = error instanceof Error ? error.message : "convert failed";
@@ -174,6 +178,7 @@ function connectWebSocket(wsUrl, token) {
           error: message,
         })
       );
+      await writeConvertAudit(audit, "変換失敗", message);
       log(`job ${jobId} failed:`, message);
     }
   });

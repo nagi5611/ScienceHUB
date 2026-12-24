@@ -27,6 +27,9 @@ type JobPayload = {
   quality: number;
   max_edge: number;
   input_ext: string;
+  source_filename?: string;
+  requested_by_label?: string;
+  requested_at?: string;
 };
 
 type PendingJob = {
@@ -188,6 +191,9 @@ export class ComputeHub extends DurableObject<ComputeHubEnv> {
           quality: body.quality,
           max_edge: body.max_edge,
           input_ext: body.input_ext,
+          source_filename: body.source_filename ?? "",
+          requested_by_label: body.requested_by_label ?? "",
+          requested_at: body.requested_at ?? "",
         })
       );
     });

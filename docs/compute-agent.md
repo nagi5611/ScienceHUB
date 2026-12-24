@@ -70,3 +70,7 @@ sudo docker run --rm --network host \
 - クライアントは **サーバー変換（HEIC 等）のみ** 同時 1 件ずつ API を叩きます（ブラウザ接続上限・CF Images 過負荷を避ける）。
 - `compute-gateway` は **FIFO キュー** で 1 Agent あたり 1 job ずつ割り当てます。枚数が多いと順番待ちになりますが、失敗は減ります。
 - エラーに `IMAGES_TRANSFORM_ERROR` が含まれる場合は **Cloudflare Images 経路** です。Compute を使うには Agent をオンラインにしたうえで `COMPUTE_IMAGE_CONVERT_ENABLED=1` にしてください。
+
+## Agent 側の監査ログ
+
+`infra/compute-agent` の Docker Compose は `/data/logs/image-convert.log` に、時刻・利用者表示名（ユーザー名）・元ファイル名・「変換を試行 / 完了 / 失敗」を追記します。詳細は [infra/compute-agent/README.md](../infra/compute-agent/README.md)。

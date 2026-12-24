@@ -21,6 +21,9 @@ export interface DispatchServerImageConvertParams {
   format: ServerOutputFormat;
   quality: number;
   maxEdge: number;
+  sourceFilename?: string;
+  requestedByLabel?: string;
+  requestedAt?: string;
 }
 
 /** self-hosted Compute Agent で HEIC 等を変換 */
@@ -58,6 +61,9 @@ export async function dispatchServerImageConvertViaCompute(
       quality: params.quality,
       maxEdge: params.maxEdge,
       inputExt: getFileExtension(params.file.name),
+      sourceFilename: params.sourceFilename,
+      requestedByLabel: params.requestedByLabel,
+      requestedAt: params.requestedAt,
     });
 
     if (!dispatched.ok) {

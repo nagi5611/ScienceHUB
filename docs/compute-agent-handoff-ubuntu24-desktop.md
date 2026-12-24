@@ -167,6 +167,12 @@ docker compose up -d
 docker compose logs -f --tail 100
 ```
 
+変換の誰が・いつ・どのファイルかは監査ログ（ボリューム内）にも残ります:
+
+```bash
+docker compose exec compute-agent tail -f /data/logs/image-convert.log
+```
+
 期待ログ:
 
 ```text
