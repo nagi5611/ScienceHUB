@@ -7,6 +7,7 @@ import sharp from "sharp";
 import WebSocket from "ws";
 import { auditMetaFromJob, writeConvertAudit } from "./audit-log.js";
 import { convertHeifWithSystemVips, isHeifConvertJob } from "./convert-vips.js";
+import { assertJobInputBuffer } from "./input-validate.js";
 
 const AGENT_VERSION = process.env.AGENT_VERSION || "0.1.0";
 const BASE_URL = (process.env.SCIENCEHUB_BASE_URL || "").replace(/\/$/, "");
@@ -175,6 +176,16 @@ async function handleJob(job, token) {
     throw new Error(`input download ${inputRes.status}`);
   }
   const inputBuffer = Buffer.from(await inputRes.arrayBuffer());
+  const expectedLen = inputRes.headers.get("content-length");
+  if (expectedLen) {
+    const expected = Number(expectedLen);
+    if (Number.isFinite(expected) && expected > 0 && inputBuffer.length !== expected) {
+      throw new Error(
+        `input size mismatch got=${inputBuffer.length} expected=${expected}`
+      );
+    }
+  }
+  assertJobInputBuffer(inputBuffer, job);
   const outputBuffer = await convertImage(inputBuffer, job);
   const putRes = await fetch(job.output_url, {
     method: "PUT",

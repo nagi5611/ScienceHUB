@@ -27,27 +27,33 @@ export interface ComputeJobPresignUrls {
   outputPutUrl: string;
 }
 
-/** Agent が入出力に使う URL（presign または Hub リレー） */
+/** Agent 向けは常に Hub リレー（R2 presign は HPC からの GET で欠損することがある） */
+export function resolveComputeJobRelayUrls(
+  jobId: string,
+  hubOrigin: string
+): ComputeJobPresignUrls {
+  const base = hubOrigin.replace(/\/$/, "");
+  const inputKey = computeJobInputKey(jobId);
+  const outputKey = computeJobOutputKey(jobId);
+  return {
+    jobId,
+    inputKey,
+    outputKey,
+    inputGetUrl: `${base}/api/compute/agent/jobs/${encodeURIComponent(jobId)}/input`,
+    outputPutUrl: `${base}/api/compute/agent/jobs/${encodeURIComponent(jobId)}/output`,
+  };
+}
+
+/** @deprecated 新規ジョブは resolveComputeJobRelayUrls を使用 */
 export async function resolveComputeJobUrls(
   env: Env,
   jobId: string,
   hubOrigin: string,
   options?: { outputContentType?: string }
 ): Promise<ComputeJobPresignUrls> {
-  const inputKey = computeJobInputKey(jobId);
-  const outputKey = computeJobOutputKey(jobId);
-
   if (!isR2PresignConfigured(env)) {
-    const base = hubOrigin.replace(/\/$/, "");
-    return {
-      jobId,
-      inputKey,
-      outputKey,
-      inputGetUrl: `${base}/api/compute/agent/jobs/${encodeURIComponent(jobId)}/input`,
-      outputPutUrl: `${base}/api/compute/agent/jobs/${encodeURIComponent(jobId)}/output`,
-    };
+    return resolveComputeJobRelayUrls(jobId, hubOrigin);
   }
-
   return presignComputeJobUrls(env, jobId, options);
 }
 

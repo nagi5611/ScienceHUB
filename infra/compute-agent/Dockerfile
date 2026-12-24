@@ -20,6 +20,7 @@ RUN apt-get update \
     libheif1 \
     libde265-0 \
     libheif-plugin-libde265 \
+    libheif-examples \
   && rm -rf /var/lib/apt/lists/*
 
 ENV LIBHEIF_PLUGIN_PATH=/usr/lib/x86_64-linux-gnu/libheif

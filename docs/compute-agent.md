@@ -9,7 +9,7 @@ Docker で任意のマシンに展開し、ScienceHUB の重い処理（MVP: 画
 | D1 `compute_nodes` | ペアリング・トークン・capabilities |
 | `workers/compute-gateway` | Durable Object + Agent WebSocket + 同期 dispatch |
 | Pages API | `/api/compute/*`, `/api/image-converter/convert`（compute 分岐） |
-| `infra/compute-agent` | Docker イメージ（sharp / libheif） |
+| `infra/compute-agent` | Docker イメージ（Ubuntu 24.04 + sharp / libheif + libde265 HEVC プラグイン） |
 
 ## Hub 側の環境変数
 

@@ -13,7 +13,7 @@ import { COMPUTE_IMAGE_CONVERT_DOWN_MESSAGE } from "./constants";
 import {
   createComputeJobId,
   deleteComputeJobObjects,
-  resolveComputeJobUrls,
+  resolveComputeJobRelayUrls,
 } from "./presign-job";
 
 export interface DispatchServerImageConvertParams {
@@ -55,20 +55,30 @@ export async function convertServerImageViaCompute(
   let outputKey = "";
 
   try {
-    const presigned = await resolveComputeJobUrls(env, jobId, hubOrigin, {
-      outputContentType: mime,
-    });
-    inputKey = presigned.inputKey;
-    outputKey = presigned.outputKey;
+    const relay = resolveComputeJobRelayUrls(jobId, hubOrigin);
+    inputKey = relay.inputKey;
+    outputKey = relay.outputKey;
 
-    await env.FILES.put(inputKey, params.file.stream(), {
+    const inputBytes = await params.file.arrayBuffer();
+    if (!inputBytes.byteLength) {
+      return { ok: false, error: "空のファイルは変換できません", status: 400 };
+    }
+    if (params.file.size > 0 && inputBytes.byteLength !== params.file.size) {
+      return {
+        ok: false,
+        error: "ファイルの受信サイズが一致しません（アップロードをやり直してください）",
+        status: 400,
+      };
+    }
+
+    await env.FILES.put(inputKey, inputBytes, {
       httpMetadata: { contentType: params.file.type || "application/octet-stream" },
     });
 
     const dispatched = await dispatchImageConvertJob(env, {
       jobId,
-      inputGetUrl: presigned.inputGetUrl,
-      outputPutUrl: presigned.outputPutUrl,
+      inputGetUrl: relay.inputGetUrl,
+      outputPutUrl: relay.outputPutUrl,
       format: params.format,
       quality: params.quality,
       maxEdge: params.maxEdge,
