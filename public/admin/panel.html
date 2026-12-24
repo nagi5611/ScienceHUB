@@ -52,6 +52,11 @@
           <span class="cf-nav-icon" data-icon="bell" aria-hidden="true"></span>
           お知らせ
         </button>
+        <p class="cf-nav-label">インフラ</p>
+        <button type="button" class="cf-nav-item" data-view="compute">
+          <span class="cf-nav-icon" data-icon="app" aria-hidden="true"></span>
+          Compute
+        </button>
         <p class="cf-nav-label">Runa</p>
         <button type="button" class="cf-nav-item" data-view="runa">
           <span class="cf-nav-icon" data-icon="app" aria-hidden="true"></span>
@@ -271,6 +276,57 @@
               <tr><td colspan="5" class="cf-empty">読み込み中…</td></tr>
             </tbody>
           </table>
+        </div>
+      </section>
+
+      <!-- Compute -->
+      <section class="cf-view" id="view-compute">
+        <header class="cf-page-header">
+          <div>
+            <h1>Compute</h1>
+            <p>self-hosted Docker Agent のペアリング承認とノード状態です。</p>
+          </div>
+        </header>
+
+        <div class="card" style="margin-bottom: 1.5rem;">
+          <h2 class="cf-section-title">ペアリング承認</h2>
+          <p class="cf-field-hint">コンテナログに表示されたコード（XXXX-XXXX）を入力して承認します。トークンは一度だけ表示されます。</p>
+          <div id="compute-approve-alert"></div>
+          <form id="compute-approve-form" class="cf-form-grid" style="max-width: 32rem;">
+            <label class="cf-field">
+              <span>ペアリングコード</span>
+              <input type="text" id="compute-pairing-code" placeholder="ABCD-EFGH" required autocomplete="off">
+            </label>
+            <label class="cf-field">
+              <span>表示名</span>
+              <input type="text" id="compute-display-name" placeholder="Lab GPU 1" required>
+            </label>
+            <div class="cf-field">
+              <button type="submit" class="cf-btn cf-btn-primary">承認する</button>
+            </div>
+          </form>
+          <div id="compute-token-reveal" class="cf-field-hint" hidden></div>
+        </div>
+
+        <div class="card">
+          <h2 class="cf-section-title">接続済みノード</h2>
+          <div class="cf-table-wrap">
+            <table class="cf-table">
+              <thead>
+                <tr>
+                  <th>名前</th>
+                  <th>ホスト</th>
+                  <th>vCPU</th>
+                  <th>状態</th>
+                  <th>最終確認</th>
+                  <th aria-label="操作"></th>
+                </tr>
+              </thead>
+              <tbody id="compute-nodes-tbody">
+                <tr><td colspan="6" class="cf-empty">読み込み中…</td></tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </section>
 

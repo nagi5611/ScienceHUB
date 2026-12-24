@@ -119,6 +119,16 @@ export interface Env {
   IMAGE_CONVERTER_PUBLIC_URL?: string;
   /** 画像変換 Worker 内部認証 */
   IMAGE_CONVERTER_WORKER_SECRET?: string;
+  /** self-hosted Compute ゲートウェイ（workers/compute-gateway） */
+  COMPUTE_GATEWAY?: Fetcher;
+  /** Pages → ゲートウェイ内部 API 共有シークレット */
+  COMPUTE_GATEWAY_SECRET?: string;
+  /** 画像変換を Compute Agent のみにする（1/true で有効） */
+  COMPUTE_IMAGE_CONVERT_ENABLED?: string;
+  /** Agent 向け WebSocket 公開 URL（未設定時は Hub の /api/compute/gateway/ws） */
+  COMPUTE_GATEWAY_PUBLIC_WS_URL?: string;
+  /** ローカル dev 用: ゲートウェイ Worker の HTTP オリジン（例 http://127.0.0.1:8792） */
+  COMPUTE_GATEWAY_PUBLIC_URL?: string;
   /** 3D印刷 申請書 PDF（Browser Run）Worker */
   PRINT_APPLICATION_PDF?: Fetcher;
   /** print-application-pdf Worker 内部認証 */

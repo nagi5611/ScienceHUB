@@ -62,6 +62,10 @@
 		{
 			"binding": "STREAM_VIDEO_THUMB",
 			"service": "stream-video-thumb"
+		},
+		{
+			"binding": "COMPUTE_GATEWAY",
+			"service": "compute-gateway"
 		}
 	]
 }

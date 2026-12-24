@@ -1,0 +1,29 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "compute-gateway",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-07-06",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "sciencehub-db",
+      "database_id": "1cce62b0-51f4-4619-9207-6a808557984c",
+      "preview_database_id": "sciencehub-db",
+      "migrations_dir": "../../migrations"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "COMPUTE_HUB",
+        "class_name": "ComputeHub"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["ComputeHub"]
+    }
+  ]
+}

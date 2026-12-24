@@ -1,0 +1,13 @@
+services:
+  compute-agent:
+    build: .
+    restart: unless-stopped
+    environment:
+      SCIENCEHUB_BASE_URL: ${SCIENCEHUB_BASE_URL:?set SCIENCEHUB_BASE_URL}
+      COMPUTE_NODE_TOKEN: ${COMPUTE_NODE_TOKEN:-}
+      COMPUTE_CPU_CORES: ${COMPUTE_CPU_CORES:-}
+    volumes:
+      - compute-agent-data:/data
+
+volumes:
+  compute-agent-data:

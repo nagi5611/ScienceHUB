@@ -1,0 +1,15 @@
+{
+  "name": "sciencehub-compute-agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "ScienceHUB self-hosted compute agent (image convert)",
+  "main": "src/agent.js",
+  "scripts": {
+    "start": "node src/agent.js"
+  },
+  "dependencies": {
+    "sharp": "^0.35.5",
+    "ws": "^8.19.0"
+  }
+}

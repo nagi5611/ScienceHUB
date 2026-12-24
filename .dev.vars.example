@@ -42,3 +42,10 @@ FIREBASE_WEB_API_KEY=
 FIREBASE_APP_ID=
 FIREBASE_AUTH_DOMAIN=
 SIM_SMS_CONSENT_VERSION=2026-03-25-ja-v1
+
+# Compute Agent（self-hosted 画像変換）
+# COMPUTE_IMAGE_CONVERT_ENABLED=1
+# COMPUTE_GATEWAY_SECRET=local-dev-compute-gateway-secret
+# ローカル: 別ターミナルで npm run dev:compute-gateway（8792）を起動し、以下を有効化
+# COMPUTE_GATEWAY_PUBLIC_URL=http://127.0.0.1:8792
+# COMPUTE_GATEWAY_PUBLIC_WS_URL=ws://127.0.0.1:8792/ws

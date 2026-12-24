@@ -1,0 +1,66 @@
+# Compute Agent（self-hosted バックエンド）
+
+Docker で任意のマシンに展開し、ScienceHUB の重い処理（MVP: 画像変換 HEIC/TIFF/RAW）を担う Agent の設計と運用です。
+
+## 構成
+
+| コンポーネント | 場所 |
+|----------------|------|
+| D1 `compute_nodes` | ペアリング・トークン・capabilities |
+| `workers/compute-gateway` | Durable Object + Agent WebSocket + 同期 dispatch |
+| Pages API | `/api/compute/*`, `/api/image-converter/convert`（compute 分岐） |
+| `infra/compute-agent` | Docker イメージ（sharp / libheif） |
+
+## Hub 側の環境変数
+
+| 変数 | 説明 |
+|------|------|
+| `COMPUTE_IMAGE_CONVERT_ENABLED` | `1` / `true` でサーバー変換を Compute のみに |
+| `COMPUTE_GATEWAY_SECRET` | Pages と gateway Worker で共有 |
+| `COMPUTE_GATEWAY_PUBLIC_WS_URL` | 省略時は `{origin}/api/compute/gateway/ws` |
+| R2 presign | `R2_ACCESS_KEY_ID` 等（既存ストレージと同じ） |
+
+Service binding: `wrangler.jsonc` の `COMPUTE_GATEWAY` → `compute-gateway` Worker。
+
+## デプロイ順
+
+1. `npm run db:migrate:remote`（`0121_compute_nodes.sql`）
+2. `npm run compute-gateway:deploy`
+3. Pages に `COMPUTE_GATEWAY_SECRET` と `COMPUTE_IMAGE_CONVERT_ENABLED=1`
+4. Agent をペアリング（[infra/compute-agent/README.md](../infra/compute-agent/README.md)）
+
+## 手動スモーク（ローカル）
+
+```bash
+npm run db:migrate:local
+cp .dev.vars.example .dev.vars   # COMPUTE_* と ADMIN_BASIC_* を設定
+# ターミナル 1
+npm run dev -- --ip 127.0.0.1 --port 8788 \
+  --d1 sciencehub_db=sciencehub-db --r2 sciencehub_files=sciencehub-files
+# ターミナル 2（ゲートウェイ + DO）
+npm run dev:compute-gateway
+```
+
+ゲートウェイ Worker は Pages の service binding と別プロセスのため、ローカルでは `COMPUTE_GATEWAY_PUBLIC_URL` / `COMPUTE_GATEWAY_PUBLIC_WS_URL` で 8792 を指します。R2 presign が無い環境では Hub の Agent 向けリレー API（`/api/compute/agent/jobs/:id/input|output`）が使われます。
+
+自動検証:
+
+```bash
+node scripts/verify-compute-agent-e2e.mjs
+```
+
+Docker:
+
+```bash
+cd infra/compute-agent && sudo docker build -t sciencehub-compute-agent:e2e .
+# ペアリング後
+sudo docker run --rm --network host \
+  -e SCIENCEHUB_BASE_URL=http://127.0.0.1:8788 \
+  -e COMPUTE_NODE_TOKEN=shcn_... sciencehub-compute-agent:e2e
+```
+
+管理画面でペアリング承認 → トークン設定 → 画像変換アプリで `sample.heic` を変換。
+
+## 障害時の挙動
+
+`COMPUTE_IMAGE_CONVERT_ENABLED` 有効時、オンライン Agent がいないと API は **503** とメッセージ **画像変換用サーバーがダウン** を返します（Cloudflare Images への自動フォールバックなし）。

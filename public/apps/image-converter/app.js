@@ -28,6 +28,7 @@ import {
   readFramePreview,
   inspectVideoFile,
 } from "./js/video/convert-video.js";
+import { MAX_VIDEO_BYTES } from "./js/video/constants.js";
 import { VIDEO_OUTPUT_FORMATS } from "./js/video/constants.js";
 
 const APP_SLUG = "image-converter";
@@ -766,11 +767,28 @@ async function reconvertEntry(id) {
   }
 }
 
+/** サーバー変換対象の合計サイズ上限（5GB） */
+function validateServerImageBatchSize(targets) {
+  const serverTargets = targets.filter((entry) => entry.inputKind === "server-image");
+  if (serverTargets.length === 0) return null;
+  const total = serverTargets.reduce((sum, entry) => sum + entry.file.size, 0);
+  if (total > MAX_VIDEO_BYTES) {
+    return `HEIC / RAW 等のサーバー変換は合計 ${formatBytes(MAX_VIDEO_BYTES)} までです`;
+  }
+  return null;
+}
+
 /** 全ファイルを変換（動画は直列、画像は並行） */
 async function convertAll() {
   const options = getConvertOptions();
   const targets = [...entries.values()].filter((entry) => entry.status !== "converting");
   if (targets.length === 0) return;
+
+  const serverBatchError = validateServerImageBatchSize(targets);
+  if (serverBatchError) {
+    setStatus(serverBatchError);
+    return;
+  }
 
   setBatchConverting(true);
   showConvertOverlay("変換を準備中…", 0);

@@ -31,6 +31,7 @@ import {
   renderStorageRoots,
 } from "./admin-storage.js";
 import { bindRunaEvents, initRunaAdmin } from "./admin-runa.js";
+import { bindComputeEvents, initComputeAdmin } from "./admin-compute.js";
 
 let roles = [];
 let users = [];
@@ -368,6 +369,9 @@ function bindEvents() {
       if (btn.dataset.view === "runa") {
         await initRunaAdmin(api, escapeHtml);
       }
+      if (btn.dataset.view === "compute") {
+        await initComputeAdmin(api, escapeHtml);
+      }
     });
   });
 
@@ -621,6 +625,7 @@ async function init() {
   bindGoogleCalendarEvents({ api });
   bindStorageEvents({ api, escapeHtml });
   bindRunaEvents({ api });
+  bindComputeEvents({ api, escapeHtml });
   await loadRoles();
   await loadGroups(api);
   renderGroups("", escapeHtml);
@@ -629,6 +634,7 @@ async function init() {
   renderApps("", escapeHtml);
   await loadAnnouncements(api);
   renderAnnouncements("", escapeHtml, getGroups());
+  await initComputeAdmin(api, escapeHtml);
   await loadUsers();
 }
 

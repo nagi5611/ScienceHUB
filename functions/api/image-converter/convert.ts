@@ -1,5 +1,5 @@
 /**
- * 画像変換 API（Cloudflare Images Worker へプロキシ）
+ * 画像変換 API（Compute Agent または Cloudflare Images Worker）
  */
 
 import type { Env } from "../../lib/types";
@@ -14,6 +14,12 @@ import {
   isServerConvertFile,
   parseServerOutputFormat,
 } from "../../lib/image-converter/cloudflare-images";
+import { dispatchServerImageConvertViaCompute } from "../../lib/compute/dispatch-image";
+import {
+  isComputeGatewayConfigured,
+  isComputeImageConvertEnabled,
+} from "../../lib/compute/gateway-client";
+import { COMPUTE_IMAGE_CONVERT_DOWN_MESSAGE } from "../../lib/compute/constants";
 
 /** POST /api/image-converter/convert */
 export const onRequestPost: PagesFunction<Env> = async (context) => {
@@ -26,7 +32,11 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     return jsonError("このアプリへのアクセス権限がありません", 403);
   }
 
-  if (!context.env.IMAGE_CONVERTER) {
+  const useCompute = isComputeImageConvertEnabled(context.env);
+  if (useCompute && !isComputeGatewayConfigured(context.env)) {
+    return jsonError(COMPUTE_IMAGE_CONVERT_DOWN_MESSAGE, 503);
+  }
+  if (!useCompute && !context.env.IMAGE_CONVERTER) {
     return jsonError(
       "サーバー変換は現在利用できません（image-converter Worker 未設定）",
       503
@@ -65,6 +75,23 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     return jsonError("出力形式が不正です", 400);
   }
 
+  const quality = Number(formData.get("quality") ?? 85);
+  const maxEdge = Number(formData.get("maxEdge") ?? 0);
+
+  if (useCompute) {
+    const hubOrigin = new URL(context.request.url).origin;
+    return await dispatchServerImageConvertViaCompute(
+      context.env,
+      {
+        file,
+        format,
+        quality: Number.isFinite(quality) ? quality : 85,
+        maxEdge: Number.isFinite(maxEdge) ? maxEdge : 0,
+      },
+      hubOrigin
+    );
+  }
+
   const forwardForm = new FormData();
   forwardForm.append("file", file);
   forwardForm.append("format", format);
@@ -77,7 +104,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     headers.set("X-Image-Converter-Secret", secret);
   }
 
-  const workerResponse = await context.env.IMAGE_CONVERTER.fetch(
+  const workerResponse = await context.env.IMAGE_CONVERTER!.fetch(
     new Request("https://image-converter/convert", {
       method: "POST",
       headers,
