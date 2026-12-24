@@ -9,9 +9,9 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BASE = (process.env.SCIENCEHUB_BASE_URL || "https://s.mmh-virtual.jp").replace(/\/$/, "");
-const HEIC =
-  process.env.E2E_HEIC_PATH ||
-  path.join(__dirname, "../tests/image-converter/fixtures/sample.heic");
+const DEFAULT_HEIC = path.join(__dirname, "../tests/image-converter/fixtures/sample.heic");
+const HEIC = process.env.E2E_HEIC_PATH || DEFAULT_HEIC;
+const USE_FIXTURE_HEIC = !process.env.E2E_HEIC_PATH;
 const OUT = "/opt/cursor/artifacts/production-heic-convert.jpg";
 const REPORT = "/opt/cursor/artifacts/production-heic-convert-report.json";
 const GW_SECRET = process.env.COMPUTE_GATEWAY_SECRET || "cf-sync-20251225-compute-gw-secret";
@@ -35,7 +35,13 @@ async function main() {
   report.steps.gatewayCapacity = await probeGatewayCapacity();
 
   const heicBytes = fs.readFileSync(HEIC);
+  report.steps.heicPath = HEIC;
   report.steps.heicBytes = heicBytes.length;
+  if (USE_FIXTURE_HEIC && heicBytes.length < 1000) {
+    throw new Error(
+      "fixture sample.heic はダミーです。E2E_HEIC_PATH に実 HEIC（例: iPhone の IMG_7932.HEIC）を指定してください"
+    );
+  }
 
   const uname = `heic_smoke_${Date.now()}`;
   const signupRes = await fetch(`${BASE}/api/auth/signup`, {
