@@ -8,6 +8,7 @@ import { authenticateComputeNodeToken } from "../../../../../lib/compute/nodes";
 import { readBearerToken } from "../../../../../lib/compute/tokens";
 import { getDb } from "../../../../../lib/db";
 import { computeJobInputKey } from "../../../../../lib/compute/presign-job";
+import { r2ObjectStreamResponse } from "../../../../../lib/storage/r2-object-response";
 
 /** ジョブ入力をストリーム返却 */
 export const onRequestGet: PagesFunction<Env> = async (context) => {
@@ -28,19 +29,9 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     return jsonError("入力が見つかりません", 404);
   }
 
-  const bytes = await object.arrayBuffer();
-  if (!bytes.byteLength) {
+  const response = r2ObjectStreamResponse(object);
+  if (response.status === 502) {
     return jsonError("入力が空です", 502);
   }
-  if (object.size > 0 && bytes.byteLength !== object.size) {
-    return jsonError("入力サイズが一致しません", 502);
-  }
-
-  return new Response(bytes, {
-    headers: {
-      "Content-Type": object.httpMetadata?.contentType ?? "application/octet-stream",
-      "Content-Length": String(bytes.byteLength),
-      "Cache-Control": "private, no-store",
-    },
-  });
+  return response;
 };

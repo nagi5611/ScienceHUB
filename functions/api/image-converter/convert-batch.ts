@@ -26,7 +26,8 @@ import {
 } from "../../lib/compute/gateway-client";
 import { COMPUTE_IMAGE_CONVERT_DOWN_MESSAGE } from "../../lib/compute/constants";
 
-const UPLOAD_PARALLEL = 8;
+/** 一括アップロード時の R2 PUT 並列（A16 コア数に合わせる） */
+const UPLOAD_PARALLEL = 16;
 
 /** POST /api/image-converter/convert-batch */
 export const onRequestPost: PagesFunction<Env> = async (context) => {

@@ -167,10 +167,8 @@ async function runQueuedJob({ job, token, ws }) {
 }
 
 async function handleJob(job, token) {
-  const relayHeaders =
-    job.input_url.includes("/api/compute/agent/jobs/")
-      ? { Authorization: `Bearer ${token}` }
-      : {};
+  const needsHubBearer = /\/api\/compute\/agent\//.test(String(job.input_url || ""));
+  const relayHeaders = needsHubBearer ? { Authorization: `Bearer ${token}` } : {};
   const inputRes = await fetch(job.input_url, { headers: relayHeaders });
   if (!inputRes.ok) {
     throw new Error(`input download ${inputRes.status}`);

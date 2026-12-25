@@ -85,8 +85,12 @@ export async function deleteComputeJobObjects(
   inputKey: string,
   outputKey: string
 ): Promise<void> {
-  await Promise.all([
-    env.FILES.delete(inputKey).catch(() => undefined),
-    env.FILES.delete(outputKey).catch(() => undefined),
-  ]);
+  const tasks: Array<Promise<unknown>> = [];
+  if (inputKey) {
+    tasks.push(env.FILES.delete(inputKey).catch(() => undefined));
+  }
+  if (outputKey) {
+    tasks.push(env.FILES.delete(outputKey).catch(() => undefined));
+  }
+  await Promise.all(tasks);
 }

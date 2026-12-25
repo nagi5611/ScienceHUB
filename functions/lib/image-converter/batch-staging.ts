@@ -21,6 +21,16 @@ export function batchInputKey(batchId: string, index: number): string {
   return `${BATCH_PREFIX}${batchId}/in/${index}`;
 }
 
+/** バッチステージング入力の Agent リレー URL */
+export function batchStagingInputRelayUrl(
+  hubOrigin: string,
+  batchId: string,
+  index: number
+): string {
+  const base = hubOrigin.replace(/\/$/, "");
+  return `${base}/api/compute/agent/batch/${encodeURIComponent(batchId)}/input/${index}`;
+}
+
 export interface BatchStagingMeta {
   user_id: string;
   created_at: number;

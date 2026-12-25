@@ -21,12 +21,11 @@ import {
   isComputeImageConvertEnabled,
 } from "../../lib/compute/gateway-client";
 import { COMPUTE_IMAGE_CONVERT_DOWN_MESSAGE } from "../../lib/compute/constants";
-import { convertServerImageViaCompute } from "../../lib/compute/dispatch-image";
+import { convertBatchStagedImageViaCompute } from "../../lib/compute/dispatch-image";
 import { convertServerImageViaCloudflareWorker } from "../../lib/image-converter/server-convert-cf";
 import {
   getBatchStagingMeta,
   isBatchStagingExpired,
-  readBatchStagedFile,
 } from "../../lib/image-converter/batch-staging";
 
 /** POST /api/image-converter/convert-batch-item */
@@ -68,11 +67,11 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     return jsonError("バッチの有効期限が切れました", 410);
   }
 
-  const file = await readBatchStagedFile(context.env, batchId, index, meta);
-  if (!file) {
+  const row = meta.files.find((f) => f.index === index);
+  if (!row) {
     return jsonError("ステージングされたファイルが見つかりません", 404);
   }
-  if (!isServerConvertFile(file.name, file.type)) {
+  if (!isServerConvertFile(row.name, row.content_type)) {
     return jsonError("この API で変換できる形式ではありません", 400);
   }
 
@@ -86,15 +85,20 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   const hubOrigin = new URL(context.request.url).origin;
 
   if (useCompute) {
-    const result = await convertServerImageViaCompute(context.env, {
-      file,
-      format,
-      quality: Number.isFinite(quality) ? quality : 85,
-      maxEdge: Number.isFinite(maxEdge) ? maxEdge : 0,
-      sourceFilename: sanitizeComputeConvertFilename(file.name),
-      requestedByLabel: buildComputeConvertRequestedByLabel(auth),
-      requestedAt: new Date().toISOString(),
-    }, hubOrigin);
+    const result = await convertBatchStagedImageViaCompute(
+      context.env,
+      {
+        batchId,
+        index,
+        sourceFilename: sanitizeComputeConvertFilename(row.name),
+        format,
+        quality: Number.isFinite(quality) ? quality : 85,
+        maxEdge: Number.isFinite(maxEdge) ? maxEdge : 0,
+        requestedByLabel: buildComputeConvertRequestedByLabel(auth),
+        requestedAt: new Date().toISOString(),
+      },
+      hubOrigin
+    );
     if (!result.ok) {
       return jsonError(result.error, result.status);
     }
