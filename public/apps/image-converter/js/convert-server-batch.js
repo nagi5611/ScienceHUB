@@ -1,11 +1,18 @@
 /**
- * サーバー変換バッチ — 一括アップロード後、Hub 上で並列変換（各結果はバイナリ GET）
+ * サーバー変換バッチ — 一括アップロード → Hub で全件並列変換 → 完了次第ポーリング取得
  */
 
 import { mapPool } from "./async-pool.js";
 
-/** Hub / Agent と揃える並列数 */
-export const SERVER_BATCH_CONVERT_PARALLEL = 16;
+/** 結果ポーリングの同時接続（軽量 GET/POST） */
+export const SERVER_BATCH_POLL_PARALLEL = 24;
+
+const POLL_INTERVAL_MS = 350;
+const POLL_MAX_ATTEMPTS = 600;
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 /**
  * @param {File[]} files
@@ -50,45 +57,45 @@ export async function convertServerImageBatch(files, options, callbacks = {}) {
     throw new Error("バッチ ID を取得できませんでした");
   }
 
+  const startRes = await fetch("/api/image-converter/convert-batch-start", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      batchId,
+      format: options.format,
+      quality: options.quality,
+      maxEdge: options.maxEdge || 0,
+    }),
+  });
+
+  if (!startRes.ok) {
+    let message = "サーバーでの並列変換の開始に失敗しました";
+    try {
+      const data = await startRes.json();
+      if (data?.error) message = data.error;
+    } catch {
+      /* ignore */
+    }
+    throw new Error(message);
+  }
+
   const indices = files.map((_, index) => index);
   /** @type {Array<{ ok: true, blob: Blob, mime: string } | { ok: false, error: string } | null>} */
   const results = new Array(files.length).fill(null);
 
+  const payloadBase = {
+    batchId,
+    format: options.format,
+    quality: options.quality,
+    maxEdge: options.maxEdge || 0,
+  };
+
   try {
-    await mapPool(indices, SERVER_BATCH_CONVERT_PARALLEL, async (index) => {
+    await mapPool(indices, SERVER_BATCH_POLL_PARALLEL, async (index) => {
       let result;
       try {
-        const response = await fetch("/api/image-converter/convert-batch-item", {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            batchId,
-            index,
-            format: options.format,
-            quality: options.quality,
-            maxEdge: options.maxEdge || 0,
-          }),
-        });
-
-        if (!response.ok) {
-          let message = "サーバー変換に失敗しました";
-          try {
-            const data = await response.json();
-            if (data?.error) message = data.error;
-          } catch {
-            /* ignore */
-          }
-          result = { ok: false, error: message };
-        } else {
-          const blob = await response.blob();
-          if (!blob.size) {
-            result = { ok: false, error: "変換結果が空です" };
-          } else {
-            const mime = response.headers.get("Content-Type") || blob.type || "application/octet-stream";
-            result = { ok: true, blob, mime };
-          }
-        }
+        result = await pollBatchItemResult(index, payloadBase);
       } catch (error) {
         result = {
           ok: false,
@@ -111,4 +118,44 @@ export async function convertServerImageBatch(files, options, callbacks = {}) {
   }
 
   return results;
+}
+
+/**
+ * @param {number} index
+ * @param {{ batchId: string, format: string, quality: number, maxEdge: number }} payloadBase
+ */
+async function pollBatchItemResult(index, payloadBase) {
+  for (let attempt = 0; attempt < POLL_MAX_ATTEMPTS; attempt += 1) {
+    const response = await fetch("/api/image-converter/convert-batch-item", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...payloadBase, index }),
+    });
+
+    if (response.status === 202) {
+      await sleep(POLL_INTERVAL_MS);
+      continue;
+    }
+
+    if (!response.ok) {
+      let message = "サーバー変換に失敗しました";
+      try {
+        const data = await response.json();
+        if (data?.error) message = data.error;
+      } catch {
+        /* ignore */
+      }
+      return { ok: false, error: message };
+    }
+
+    const blob = await response.blob();
+    if (!blob.size) {
+      return { ok: false, error: "変換結果が空です" };
+    }
+    const mime = response.headers.get("Content-Type") || blob.type || "application/octet-stream";
+    return { ok: true, blob, mime };
+  }
+
+  return { ok: false, error: "変換の完了を待ちきれませんでした" };
 }

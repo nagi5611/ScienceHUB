@@ -67,7 +67,7 @@ sudo docker run --rm --network host \
 
 ## 複数枚のサーバー変換
 
-- 一括変換時、クライアントは **`POST /api/image-converter/convert-batch`** で全ファイルを R2 に一度に受信し、続けて **`convert-batch-item`** を最大 **16 並列**で呼び出します（巨大 PNG を JSON に載せないため）。
+- 一括変換時、クライアントは **`convert-batch`** で全ファイルを R2 に受信 → **`convert-batch-start`** で Hub が **最大 16 並列**ですべての変換ジョブを Gateway／Agent に投入 → **`convert-batch-item`** は完了した枚だけ軽量ポーリングで取得します（従来の「1 枚ごとに同期変換 HTTP」は廃止）。
 - Hub の各 item は `SERVER_IMAGE_CONVERT_PARALLEL`（16）までゲートウェイ dispatch 可能です。
 - `compute-gateway` は **FIFO キュー** で、Agent の **CPU コア数（`cpu_cores`）** まで同時ジョブを割り当て、溢れは待ち行列に入ります。
 - Agent は `COMPUTE_MAX_PARALLEL` / `COMPUTE_CPU_CORES`（既定 16）までローカルでもキュー実行します。

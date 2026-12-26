@@ -21,6 +21,40 @@ export function batchInputKey(batchId: string, index: number): string {
   return `${BATCH_PREFIX}${batchId}/in/${index}`;
 }
 
+export function batchOutputKey(batchId: string, index: number): string {
+  return `${BATCH_PREFIX}${batchId}/out/${index}`;
+}
+
+export function batchJobKey(batchId: string): string {
+  return `${BATCH_PREFIX}${batchId}/job.json`;
+}
+
+export function batchItemStatusKey(batchId: string, index: number): string {
+  return `${BATCH_PREFIX}${batchId}/status/${index}.json`;
+}
+
+export type BatchJobStatus = "running" | "done" | "failed";
+
+export interface BatchJobState {
+  status: BatchJobStatus;
+  format: string;
+  quality: number;
+  maxEdge: number;
+  started_at: number;
+  finished_at?: number;
+  total: number;
+  completed: number;
+  failed: number;
+}
+
+export type BatchItemState = "pending" | "running" | "done" | "error";
+
+export interface BatchItemStatus {
+  state: BatchItemState;
+  mime?: string;
+  error?: string;
+}
+
 /** バッチステージング入力の Agent リレー URL */
 export function batchStagingInputRelayUrl(
   hubOrigin: string,
@@ -79,7 +113,63 @@ export async function readBatchStagedFile(
   return new File([buf], row.name, { type: row.content_type || "application/octet-stream" });
 }
 
+export async function getBatchJobState(
+  env: Env,
+  batchId: string
+): Promise<BatchJobState | null> {
+  const obj = await env.FILES.get(batchJobKey(batchId));
+  if (!obj) return null;
+  try {
+    return JSON.parse(await obj.text()) as BatchJobState;
+  } catch {
+    return null;
+  }
+}
+
+export async function putBatchJobState(
+  env: Env,
+  batchId: string,
+  state: BatchJobState
+): Promise<void> {
+  await env.FILES.put(batchJobKey(batchId), JSON.stringify(state), {
+    httpMetadata: { contentType: "application/json" },
+  });
+}
+
+export async function getBatchItemStatus(
+  env: Env,
+  batchId: string,
+  index: number
+): Promise<BatchItemStatus | null> {
+  const obj = await env.FILES.get(batchItemStatusKey(batchId, index));
+  if (!obj) return null;
+  try {
+    return JSON.parse(await obj.text()) as BatchItemStatus;
+  } catch {
+    return null;
+  }
+}
+
+export async function putBatchItemStatus(
+  env: Env,
+  batchId: string,
+  index: number,
+  status: BatchItemStatus
+): Promise<void> {
+  await env.FILES.put(batchItemStatusKey(batchId, index), JSON.stringify(status), {
+    httpMetadata: { contentType: "application/json" },
+  });
+}
+
 export async function deleteBatchStaging(env: Env, batchId: string, meta: BatchStagingMeta): Promise<void> {
-  const keys = [batchMetaKey(batchId), ...meta.files.map((f) => batchInputKey(batchId, f.index))];
+  const keys = [
+    batchMetaKey(batchId),
+    batchJobKey(batchId),
+    ...meta.files.flatMap((f) => [
+      batchInputKey(batchId, f.index),
+      batchOutputKey(batchId, f.index),
+      batchItemStatusKey(batchId, f.index),
+    ]),
+  ];
   await Promise.all(keys.map((key) => env.FILES.delete(key)));
 }

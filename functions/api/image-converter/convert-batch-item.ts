@@ -1,5 +1,5 @@
 /**
- * ステージング済みバッチの 1 枚を変換（バイナリ応答）
+ * ステージング済みバッチの 1 枚 — Hub 並列変換の結果取得（202 = 変換中）
  */
 
 import type { Env } from "../../lib/types";
@@ -13,30 +13,23 @@ import {
   parseServerOutputFormat,
 } from "../../lib/image-converter/cloudflare-images";
 import {
-  buildComputeConvertRequestedByLabel,
-  sanitizeComputeConvertFilename,
-} from "../../lib/compute/audit-label";
-import {
-  isComputeGatewayConfigured,
-  isComputeImageConvertEnabled,
-} from "../../lib/compute/gateway-client";
-import { COMPUTE_IMAGE_CONVERT_DOWN_MESSAGE } from "../../lib/compute/constants";
-import { convertBatchStagedImageViaCompute } from "../../lib/compute/dispatch-image";
-import { convertServerImageViaCloudflareWorker } from "../../lib/image-converter/server-convert-cf";
-import {
   getBatchStagingMeta,
   isBatchStagingExpired,
 } from "../../lib/image-converter/batch-staging";
+import { fetchBatchItemConvertResult } from "../../lib/image-converter/batch-convert-runner";
+import { getBatchJobState } from "../../lib/image-converter/batch-staging";
 
-/** POST /api/image-converter/convert-batch-item */
-export const onRequestPost: PagesFunction<Env> = async (context) => {
-  const auth = await requireUser(context.request, context.env);
-  if (auth instanceof Response) return auth;
+const POLL_BODY = { status: "converting" as const };
 
-  const db = getDb(context.env);
-  const allowed = await canUserAccessApp(db, auth.id, IMAGE_CONVERTER_APP_SLUG);
-  if (!allowed) {
-    return jsonError("このアプリへのアクセス権限がありません", 403);
+async function parseBatchItemRequest(context: Parameters<PagesFunction<Env>>[0]) {
+  const url = new URL(context.request.url);
+  if (context.request.method === "GET") {
+    const batchId = url.searchParams.get("batchId")?.trim();
+    const index = Number(url.searchParams.get("index"));
+    const format = parseServerOutputFormat(String(url.searchParams.get("format") ?? ""));
+    const quality = Number(url.searchParams.get("quality") ?? 85);
+    const maxEdge = Number(url.searchParams.get("maxEdge") ?? 0);
+    return { batchId, index, format, quality, maxEdge };
   }
 
   let body: {
@@ -49,12 +42,33 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   try {
     body = await context.request.json();
   } catch {
+    return null;
+  }
+  return {
+    batchId: body.batchId?.trim(),
+    index: Number(body.index),
+    format: parseServerOutputFormat(String(body.format ?? "")),
+    quality: Number(body.quality ?? 85),
+    maxEdge: Number(body.maxEdge ?? 0),
+  };
+}
+
+async function handleBatchItem(context: Parameters<PagesFunction<Env>>[0]): Promise<Response> {
+  const auth = await requireUser(context.request, context.env);
+  if (auth instanceof Response) return auth;
+
+  const db = getDb(context.env);
+  const allowed = await canUserAccessApp(db, auth.id, IMAGE_CONVERTER_APP_SLUG);
+  if (!allowed) {
+    return jsonError("このアプリへのアクセス権限がありません", 403);
+  }
+
+  const parsed = await parseBatchItemRequest(context);
+  if (!parsed) {
     return jsonError("JSON が不正です", 400);
   }
 
-  const batchId = body.batchId?.trim();
-  const index = Number(body.index);
-  const format = parseServerOutputFormat(String(body.format ?? ""));
+  const { batchId, index, format, quality, maxEdge } = parsed;
   if (!batchId || !Number.isInteger(index) || index < 0 || !format) {
     return jsonError("batchId / index / format が不正です", 400);
   }
@@ -75,33 +89,13 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     return jsonError("この API で変換できる形式ではありません", 400);
   }
 
-  const useCompute = isComputeImageConvertEnabled(context.env);
-  if (useCompute && !isComputeGatewayConfigured(context.env)) {
-    return jsonError(COMPUTE_IMAGE_CONVERT_DOWN_MESSAGE, 503);
+  const job = await getBatchJobState(context.env, batchId);
+  if (!job) {
+    return jsonError("変換が開始されていません（convert-batch-start を呼んでください）", 409);
   }
 
-  const quality = Number(body.quality ?? 85);
-  const maxEdge = Number(body.maxEdge ?? 0);
-  const hubOrigin = new URL(context.request.url).origin;
-
-  if (useCompute) {
-    const result = await convertBatchStagedImageViaCompute(
-      context.env,
-      {
-        batchId,
-        index,
-        sourceFilename: sanitizeComputeConvertFilename(row.name),
-        format,
-        quality: Number.isFinite(quality) ? quality : 85,
-        maxEdge: Number.isFinite(maxEdge) ? maxEdge : 0,
-        requestedByLabel: buildComputeConvertRequestedByLabel(auth),
-        requestedAt: new Date().toISOString(),
-      },
-      hubOrigin
-    );
-    if (!result.ok) {
-      return jsonError(result.error, result.status);
-    }
+  const result = await fetchBatchItemConvertResult(context.env, batchId, index);
+  if (result.ready) {
     return new Response(result.body, {
       headers: {
         "Content-Type": result.mime,
@@ -110,20 +104,18 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     });
   }
 
-  const result = await convertServerImageViaCloudflareWorker(
-    context.env,
-    file,
-    format,
-    Number.isFinite(quality) ? quality : 85,
-    Number.isFinite(maxEdge) ? maxEdge : 0
-  );
-  if (!result.ok) {
-    return jsonError(result.error, result.status);
+  if (result.status === "error") {
+    return jsonError(result.error ?? "サーバー変換に失敗しました", 502);
   }
-  return new Response(result.body, {
+
+  return Response.json(POLL_BODY, {
+    status: 202,
     headers: {
-      "Content-Type": result.mime,
       "Cache-Control": "private, no-store",
+      "Retry-After": "1",
     },
   });
-};
+}
+
+export const onRequestGet: PagesFunction<Env> = async (context) => handleBatchItem(context);
+export const onRequestPost: PagesFunction<Env> = async (context) => handleBatchItem(context);
