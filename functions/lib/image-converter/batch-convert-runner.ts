@@ -173,10 +173,8 @@ export async function runBatchConvertJob(
           if (existing?.state === "done") {
             return { ok: true as const };
           }
-
-          const output = await env.FILES.get(batchOutputKey(params.batchId, plan.index));
-          if (!output || output.size === 0) {
-            throw new Error("変換結果が見つかりません");
+          if (existing?.state === "error") {
+            throw new Error(existing.error ?? "変換に失敗しました");
           }
 
           await putBatchItemStatus(env, params.batchId, plan.index, {
@@ -203,6 +201,10 @@ export async function runBatchConvertJob(
       if (jobBefore) {
         await putBatchJobState(env, params.batchId, {
           ...jobBefore,
+          status: failed > 0 && completed === 0 ? "failed" : "done",
+          completed,
+          failed,
+          finished_at: Date.now(),
           phase_ms: { dispatch_ms: dispatchMs, finalize_ms: finalizeMs },
         });
       }

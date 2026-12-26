@@ -5,7 +5,7 @@
 import { mapPool } from "./async-pool.js";
 
 /** デプロイ識別（古いバンドル検知用） */
-export const SERVER_BATCH_CLIENT_BUILD = "20251226f";
+export const SERVER_BATCH_CLIENT_BUILD = "20251226g";
 
 export const SERVER_BATCH_POLL_PARALLEL = 24;
 
@@ -182,6 +182,8 @@ export async function convertServerImageBatch(files, options, callbacks = {}) {
 async function waitForBatchReady(batchId, fileCount, marks) {
   let pollInterval = BATCH_STATUS_POLL_MS_FAST;
   let lastDone = -1;
+
+  await sleep(8000);
 
   for (let attempt = 0; attempt < BATCH_STATUS_MAX_ATTEMPTS; attempt += 1) {
     const tPoll = nowMs();
