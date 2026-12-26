@@ -1,6 +1,12 @@
 /sw.js
   Cache-Control: no-cache
 
+/apps/image-converter/*
+  Cache-Control: no-cache, must-revalidate
+
+/apps/image-converter/**
+  Cache-Control: no-cache, must-revalidate
+
 /manifest.webmanifest
   Content-Type: application/manifest+json
   Cache-Control: public, max-age=3600

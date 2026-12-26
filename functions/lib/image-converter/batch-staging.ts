@@ -242,6 +242,13 @@ export async function getBatchProgressForPoll(
   if (!job) {
     return { job: null, completed: 0, failed: 0, total };
   }
+  if (
+    job.status !== "done" &&
+    job.completed + job.failed < job.total &&
+    Date.now() - job.started_at > 4_000
+  ) {
+    job = (await syncBatchJobOutputCount(env, batchId)) ?? job;
+  }
   return {
     job,
     completed: job.completed,
