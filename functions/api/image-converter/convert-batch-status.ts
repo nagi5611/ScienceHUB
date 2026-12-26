@@ -57,5 +57,6 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     ready,
     started_at: job?.started_at,
     finished_at: job?.finished_at,
+    phase_ms: job?.phase_ms,
   });
 };

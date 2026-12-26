@@ -73,16 +73,22 @@ async function main() {
   report.timings.convertStartedOnIngest = Boolean(ingest.convertStarted);
 
   const convertStart = Date.now();
+  let phaseMs = null;
   for (let i = 0; i < 600; i += 1) {
     const st = await fetch(
       `${BASE}/api/image-converter/convert-batch-status?batchId=${encodeURIComponent(batchId)}`,
       { headers: { Cookie: cookie }, cache: "no-store" }
     );
     const data = await st.json();
-    if (data.ready) break;
+    if (data.phase_ms) phaseMs = data.phase_ms;
+    if (data.ready) {
+      phaseMs = data.phase_ms ?? phaseMs;
+      break;
+    }
     await new Promise((r) => setTimeout(r, 150));
   }
   report.timings.convertWallMs = Date.now() - convertStart;
+  report.timings.serverPhaseMs = phaseMs;
 
   const downloadStart = Date.now();
   const indices = files.map((_, i) => i);
@@ -110,7 +116,8 @@ async function main() {
   report.timings.downloadMs = Date.now() - downloadStart;
   report.timings.totalWallMs = Date.now() - t0;
   report.results = { done, errors, totalBytes, batchId };
-  report.goalUnder60s = report.timings.convertWallMs < 60_000;
+  report.goalUnder60s = report.timings.totalWallMs < 60_000;
+  report.goalUnder30s = report.timings.totalWallMs < 30_000;
 
   fs.mkdirSync(path.dirname(REPORT), { recursive: true });
   fs.writeFileSync(REPORT, JSON.stringify(report, null, 2));

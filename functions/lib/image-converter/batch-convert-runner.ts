@@ -22,11 +22,12 @@ import {
   type DispatchImageConvertParams,
 } from "../compute/gateway-client";
 import { COMPUTE_IMAGE_CONVERT_DOWN_MESSAGE } from "../compute/constants";
-import { createComputeJobId, deleteComputeJobObjects, resolveComputeJobRelayUrls } from "../compute/presign-job";
+import { createComputeJobId } from "../compute/presign-job";
 import { convertServerImageViaCloudflareWorker } from "./server-convert-cf";
 import {
   batchOutputKey,
   batchStagingInputRelayUrl,
+  batchStagingOutputRelayUrl,
   finalizeBatchJobIfComplete,
   getBatchItemStatus,
   getBatchJobState,
@@ -91,7 +92,6 @@ type PlannedComputeJob = {
   index: number;
   name: string;
   jobId: string;
-  outputKey: string;
   dispatch: DispatchImageConvertParams;
 };
 
@@ -119,16 +119,14 @@ export async function runBatchConvertJob(
 
       const planned: PlannedComputeJob[] = files.map((row) => {
         const jobId = createComputeJobId();
-        const relay = resolveComputeJobRelayUrls(jobId, params.hubOrigin);
         return {
           index: row.index,
           name: row.name,
           jobId,
-          outputKey: relay.outputKey,
           dispatch: {
             jobId,
             inputGetUrl: batchStagingInputRelayUrl(params.hubOrigin, params.batchId, row.index),
-            outputPutUrl: relay.outputPutUrl,
+            outputPutUrl: batchStagingOutputRelayUrl(params.hubOrigin, params.batchId, row.index),
             format: params.format,
             quality: params.quality,
             maxEdge: params.maxEdge,
@@ -146,19 +144,22 @@ export async function runBatchConvertJob(
         )
       );
 
+      const dispatchStarted = Date.now();
       const batch = await dispatchImageConvertBatch(
         env,
         planned.map((p) => p.dispatch),
         { parallel: BATCH_CONVERT_PARALLEL }
       );
+      const dispatchMs = Date.now() - dispatchStarted;
 
       const outcomeByJob = new Map(
         (batch.ok ? batch.results : batch.results ?? []).map((r) => [r.job_id, r])
       );
 
-      const copyResults = await mapPool(planned, BATCH_CONVERT_PARALLEL, async (plan) => {
+      const finalizeStarted = Date.now();
+      const mime = getServerOutputMime(params.format);
+      const verifyResults = await mapPool(planned, BATCH_CONVERT_PARALLEL, async (plan) => {
         const outcome = outcomeByJob.get(plan.jobId);
-        const mime = getServerOutputMime(params.format);
 
         try {
           if (!batch.ok && !outcome?.ok) {
@@ -168,15 +169,11 @@ export async function runBatchConvertJob(
             throw new Error(outcome?.error ?? "変換に失敗しました");
           }
 
-          const output = await env.FILES.get(plan.outputKey);
+          const output = await env.FILES.get(batchOutputKey(params.batchId, plan.index));
           if (!output || output.size === 0) {
             throw new Error("変換結果が見つかりません");
           }
 
-          const body = await output.arrayBuffer();
-          await env.FILES.put(batchOutputKey(params.batchId, plan.index), body, {
-            httpMetadata: { contentType: mime },
-          });
           await putBatchItemStatus(env, params.batchId, plan.index, {
             state: "done",
             mime,
@@ -190,13 +187,20 @@ export async function runBatchConvertJob(
             error: message,
           });
           return { ok: false as const };
-        } finally {
-          await deleteComputeJobObjects(env, "", plan.outputKey);
         }
       });
+      const finalizeMs = Date.now() - finalizeStarted;
 
-      completed = copyResults.filter((r) => r.ok).length;
-      failed = copyResults.length - completed;
+      completed = verifyResults.filter((r) => r.ok).length;
+      failed = verifyResults.length - completed;
+
+      const jobBefore = await getBatchJobState(env, params.batchId);
+      if (jobBefore) {
+        await putBatchJobState(env, params.batchId, {
+          ...jobBefore,
+          phase_ms: { dispatch_ms: dispatchMs, finalize_ms: finalizeMs },
+        });
+      }
     } else {
       await mapPool(files, BATCH_CONVERT_PARALLEL, async (row) => {
         await putBatchItemStatus(env, params.batchId, row.index, { state: "running" });
@@ -245,6 +249,12 @@ export async function runBatchConvertJob(
   } finally {
     const job = await getBatchJobState(env, params.batchId);
     if (job) {
+      const metaNow = await getBatchStagingMeta(env, params.batchId);
+      if (metaNow) {
+        const progress = await summarizeBatchProgress(env, params.batchId, metaNow);
+        completed = progress.completed;
+        failed = progress.failed;
+      }
       await putBatchJobState(env, params.batchId, {
         ...job,
         status: failed > 0 && completed === 0 ? "failed" : "done",

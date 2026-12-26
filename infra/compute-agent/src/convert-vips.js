@@ -93,6 +93,20 @@ export async function convertHeifWithSystemVips(buffer, job) {
   try {
     let jpegSource = workJpeg;
 
+    if (maxEdge > 0 && format === "jpeg") {
+      const thumbJpeg = join(tmpdir(), `shcn-${id}-thumb-direct.jpg`);
+      temps.push(thumbJpeg);
+      try {
+        await runVips(["thumbnail", inp, thumbJpeg, String(maxEdge), "--size", "down"]);
+        const finalJpeg = join(tmpdir(), `shcn-${id}-final.jpg`);
+        temps.push(finalJpeg);
+        await runVips(["jpegsave", thumbJpeg, finalJpeg, "--Q", String(quality), "--strip"]);
+        return readFile(finalJpeg);
+      } catch {
+        /* heif-convert フルデコードへフォールバック */
+      }
+    }
+
     try {
       await runHeifConvert(inp, workJpeg, quality);
       if (maxEdge > 0) {
@@ -110,12 +124,6 @@ export async function convertHeifWithSystemVips(buffer, job) {
     }
 
     if (format === "jpeg") {
-      if (jpegSource === workJpeg && maxEdge > 0) {
-        const finalJpeg = `${outPath}.jpg`;
-        temps.push(finalJpeg);
-        await runVips(["jpegsave", jpegSource, finalJpeg, "--Q", String(quality), "--strip"]);
-        return readFile(finalJpeg);
-      }
       if (jpegSource !== workJpeg) {
         return readFile(jpegSource);
       }

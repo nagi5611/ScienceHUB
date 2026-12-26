@@ -31,7 +31,7 @@ import {
 } from "../../lib/image-converter/batch-convert-runner";
 
 /** 一括アップロード時の R2 PUT 並列（A16 コア数に合わせる） */
-const UPLOAD_PARALLEL = 16;
+const UPLOAD_PARALLEL = 24;
 
 /** POST /api/image-converter/convert-batch */
 export const onRequestPost: PagesFunction<Env> = async (context) => {
@@ -110,7 +110,8 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       if (file.size > 0 && body.byteLength !== file.size) {
         throw new Error(`size mismatch: ${file.name}`);
       }
-      await context.env.FILES.put(batchInputKey(batchId, index), body, {
+      const stream = typeof file.stream === "function" ? file.stream() : body;
+      await context.env.FILES.put(batchInputKey(batchId, index), stream, {
         httpMetadata: {
           contentType: file.type || "application/octet-stream",
         },

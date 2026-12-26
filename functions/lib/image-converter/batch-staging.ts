@@ -35,6 +35,11 @@ export function batchItemStatusKey(batchId: string, index: number): string {
 
 export type BatchJobStatus = "running" | "done" | "failed";
 
+export interface BatchJobPhaseTimings {
+  dispatch_ms?: number;
+  finalize_ms?: number;
+}
+
 export interface BatchJobState {
   status: BatchJobStatus;
   format: string;
@@ -45,6 +50,7 @@ export interface BatchJobState {
   total: number;
   completed: number;
   failed: number;
+  phase_ms?: BatchJobPhaseTimings;
 }
 
 export type BatchItemState = "pending" | "running" | "done" | "error";
@@ -63,6 +69,15 @@ export function batchStagingInputRelayUrl(
 ): string {
   const base = hubOrigin.replace(/\/$/, "");
   return `${base}/api/compute/agent/batch/${encodeURIComponent(batchId)}/input/${index}`;
+}
+
+export function batchStagingOutputRelayUrl(
+  hubOrigin: string,
+  batchId: string,
+  index: number
+): string {
+  const base = hubOrigin.replace(/\/$/, "");
+  return `${base}/api/compute/agent/batch/${encodeURIComponent(batchId)}/output/${index}`;
 }
 
 export interface BatchStagingMeta {
