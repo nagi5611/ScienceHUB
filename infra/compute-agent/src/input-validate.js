@@ -2,7 +2,7 @@
  * ジョブ入力バイナリの簡易検証
  */
 
-import { looksLikeHeifBuffer, isHeifConvertJob } from "./convert-vips.js";
+import { looksLikeHeifBuffer, isHeifConvertJob } from "./heic-detect.js";
 
 /** @param {Buffer} buffer */
 function headHex(buffer, n = 16) {

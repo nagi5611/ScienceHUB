@@ -17,7 +17,7 @@ export class ConvertWorkerPool {
     this.slots = [];
     /** @type {import('child_process').ChildProcess[]} */
     this.idle = [];
-    /** @type {Array<{ job: object, token: string, resolve: () => void, reject: (e: Error) => void, onDecodeStart?: (p: object) => void }>} */
+    /** @type {Array<{ job: object, token: string, inputStagingPath?: string, resolve: () => void, reject: (e: Error) => void, onDecodeStart?: (p: object) => void }>} */
     this.waiting = [];
     this.started = false;
   }
@@ -86,7 +86,12 @@ export class ConvertWorkerPool {
       if (!child || !item) return;
 
       child.__activeJob = item;
-      child.send({ type: "run", job: item.job, token: item.token });
+      child.send({
+        type: "run",
+        job: item.job,
+        token: item.token,
+        inputStagingPath: item.inputStagingPath,
+      });
     }
   }
 
@@ -100,6 +105,7 @@ export class ConvertWorkerPool {
       this.waiting.push({
         job,
         token,
+        inputStagingPath: hooks.inputStagingPath,
         resolve,
         reject,
         onDecodeStart: hooks.onDecodeStart,

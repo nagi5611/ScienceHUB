@@ -1,13 +1,14 @@
 /**
- * 常駐スロット用: libvips/heif バイナリと sharp をプロセス寿命で温める
+ * 常駐スロット: sharp + heic-convert WASM をプロセス寿命で温める
  */
 
-import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import sharp from "sharp";
+import { warmHeicDecoder } from "./convert-heic.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -15,58 +16,31 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 
 let slotWarmed = false;
 
-function vipsEnv() {
-  return {
-    ...process.env,
-    LIBHEIF_PLUGIN_PATH:
-      process.env.LIBHEIF_PLUGIN_PATH ||
-      "/usr/lib/x86_64-linux-gnu/libheif/plugins",
-  };
-}
-
-async function execWarm(command, args) {
-  await execFileAsync(command, args, {
-    env: vipsEnv(),
-    maxBuffer: 8 * 1024 * 1024,
-  });
-}
-
-/** スロット起動時に 1 回だけ呼ぶ（子プロセス内） */
+/** @param {import('node:child_process').ChildProcess} [child] — optional for logging */
 export async function warmConverterSlot() {
   if (slotWarmed) return;
-  sharp.cache({ memory: 64, files: 8, items: 128 });
-  sharp.concurrency(1);
+  sharp.cache({ memory: 128, files: 16, items: 256 });
+  sharp.concurrency(2);
 
-  await Promise.all([
-    execWarm("vips", ["--version"]),
-    execWarm("heif-convert", ["--help"]).catch(() =>
-      execWarm("heif-convert", ["-h"])
-    ),
-  ]);
+  await execFileAsync("vips", ["--version"], { maxBuffer: 1024 * 1024 }).catch(
+    () => {}
+  );
 
-  if (process.env.COMPUTE_WARMUP_FULL_HEIC === "1") {
-    const warmupPath =
-      process.env.COMPUTE_WARMUP_HEIC_PATH ||
-      join(__dirname, "assets", "warmup.heic");
-    try {
-      const buffer = await readFile(warmupPath);
-      const { convertHeifWithSystemVips } = await import("./convert-vips.js");
-      await convertHeifWithSystemVips(buffer, {
-        format: "jpeg",
-        quality: 75,
-        max_edge: 400,
-        input_ext: "heic",
-      });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      console.warn(
-        `[convert-slot] warmup HEIC skip (${warmupPath}): ${message.slice(0, 120)}`
-      );
-    }
+  const warmupPath =
+    process.env.COMPUTE_WARMUP_HEIC_PATH ||
+    join(__dirname, "assets", "warmup.heic");
+  try {
+    const buffer = await readFile(warmupPath);
+    await warmHeicDecoder(buffer);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.warn(
+      `[convert-slot] warmup HEIC skip (${warmupPath}): ${message.slice(0, 120)}`
+    );
   }
 
   slotWarmed = true;
-  console.log("[convert-slot] converter slot warm");
+  console.log("[convert-slot] converter slot warm (heic-convert)");
 }
 
 /** @template T @param {() => Promise<T>} fn */

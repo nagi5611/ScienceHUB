@@ -1,11 +1,16 @@
 /**
- * ScienceHUB Compute Agent — image_convert (libvips / sharp)
+ * ScienceHUB Compute Agent — image_convert (heic-convert + sharp)
  */
 
 import os from "node:os";
+import { randomBytes } from "node:crypto";
+import { writeFile, unlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import WebSocket from "ws";
 import { auditMetaFromJob, writeConvertAudit } from "./audit-log.js";
 import { ConvertWorkerPool } from "./convert-worker-pool.js";
+import { downloadJobInput } from "./job-input.js";
 
 const AGENT_VERSION = process.env.AGENT_VERSION || "0.1.0";
 const BASE_URL = (process.env.SCIENCEHUB_BASE_URL || "").replace(/\/$/, "");
@@ -18,10 +23,17 @@ const MAX_PARALLEL = Math.max(
     Number(process.env.COMPUTE_MAX_PARALLEL) || CPU_CORES || 16
   )
 );
+const MAX_DOWNLOAD_INFLIGHT = Math.max(
+  MAX_PARALLEL,
+  Math.min(
+    64,
+    Number(process.env.COMPUTE_MAX_DOWNLOAD_INFLIGHT) || MAX_PARALLEL + 11
+  )
+);
 
 /** @type {Array<{ job: object, token: string, ws: import('ws') }>} */
-const jobQueue = [];
-let jobsRunning = 0;
+const pendingJobs = [];
+let downloadInflight = 0;
 /** @type {ConvertWorkerPool | null} */
 let convertPool = null;
 
@@ -96,26 +108,38 @@ async function loadAgentConfig(token) {
   return data;
 }
 
-function pumpJobQueue() {
-  while (jobsRunning < MAX_PARALLEL && jobQueue.length > 0) {
-    const item = jobQueue.shift();
+function pumpDownloadQueue() {
+  while (downloadInflight < MAX_DOWNLOAD_INFLIGHT && pendingJobs.length > 0) {
+    const item = pendingJobs.shift();
     if (!item) return;
-    jobsRunning += 1;
-    void runQueuedJob(item).finally(() => {
-      jobsRunning -= 1;
-      pumpJobQueue();
+    downloadInflight += 1;
+    void runJobPipeline(item).finally(() => {
+      downloadInflight -= 1;
+      pumpDownloadQueue();
     });
   }
 }
 
-async function runQueuedJob({ job, token, ws }) {
+async function runJobPipeline({ job, token, ws }) {
   const jobId = job.job_id;
   const audit = auditMetaFromJob(job);
   void writeConvertAudit(audit, "変換を試行").catch(() => {});
-  log(`job ${jobId} queued to warm slot (${jobsRunning}/${MAX_PARALLEL} slots)`);
+  const t0 = Date.now();
+  /** @type {string | undefined} */
+  let stagingPath;
   try {
     if (!convertPool) throw new Error("convert pool not ready");
+    const inputBuffer = await downloadJobInput(job, token);
+    const downloadMs = Date.now() - t0;
+    const ext = String(job.input_ext || "heic").replace(/^\./, "") || "heic";
+    stagingPath = join(
+      tmpdir(),
+      `shcn-in-${jobId}-${randomBytes(4).toString("hex")}.${ext}`
+    );
+    await writeFile(stagingPath, inputBuffer);
+    log(`job ${jobId} input_ready download_ms=${downloadMs} staged=${stagingPath}`);
     await convertPool.runJob(job, token, {
+      inputStagingPath: stagingPath,
       onDecodeStart: (payload) => {
         if (payload.hub_to_decode_ms != null) {
           log(
@@ -139,6 +163,10 @@ async function runQueuedJob({ job, token, ws }) {
     );
     await writeConvertAudit(audit, "変換失敗", message);
     log(`job ${jobId} failed:`, message);
+  } finally {
+    if (stagingPath) {
+      void unlink(stagingPath).catch(() => {});
+    }
   }
 }
 
@@ -167,11 +195,11 @@ function connectWebSocket(wsUrl, token) {
 
     const assignId = data.job_id || "(no-id)";
     log(
-      `job_assign received ${assignId} queue=${jobQueue.length + 1} running=${jobsRunning}/${MAX_PARALLEL}`
+      `job_assign received ${assignId} pending=${pendingJobs.length + 1} download_inflight=${downloadInflight}/${MAX_DOWNLOAD_INFLIGHT}`
     );
 
-    jobQueue.push({ job: data, token, ws });
-    pumpJobQueue();
+    pendingJobs.push({ job: data, token, ws });
+    pumpDownloadQueue();
   });
 
   ws.on("close", () => {
@@ -191,7 +219,9 @@ async function main() {
   }
 
   const config = await loadAgentConfig(TOKEN);
-  log(`Node ${config.display_name} (${config.node_id}), max parallel jobs: ${MAX_PARALLEL}`);
+  log(
+    `Node ${config.display_name} (${config.node_id}), convert slots: ${MAX_PARALLEL}, download inflight max: ${MAX_DOWNLOAD_INFLIGHT}`
+  );
   convertPool = new ConvertWorkerPool(MAX_PARALLEL);
   await convertPool.start();
   connectWebSocket(config.ws_url, TOKEN);

@@ -38,6 +38,7 @@ async function handleRun(msg) {
 
   try {
     await runConvertJob(job, token, {
+      inputStagingPath: msg.inputStagingPath,
       onDecodeStart: () => {
         const decodeMs = msSinceHub(job);
         process.send?.({

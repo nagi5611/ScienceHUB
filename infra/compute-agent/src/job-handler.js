@@ -1,34 +1,18 @@
 /**
- * 単一変換ジョブ（入力 GET → 変換 → 出力 PUT）
+ * 変換ジョブ（入力は事前取得可 → 変換 → 出力 PUT）
  */
 
 import sharp from "sharp";
 import { auditMetaFromJob, writeConvertAudit } from "./audit-log.js";
-import { convertHeifWithSystemVips, isHeifConvertJob } from "./convert-vips.js";
-import { assertJobInputBuffer } from "./input-validate.js";
+import { convertHeifBuffer } from "./convert-heic.js";
+import { isHeifConvertJob } from "./heic-detect.js";
+import { readFile } from "node:fs/promises";
+import { downloadJobInput } from "./job-input.js";
 import { runOnWarmConverterSlot } from "./convert-slot-runtime.js";
-
-const BASE_URL = (process.env.SCIENCEHUB_BASE_URL || "").replace(/\/$/, "");
-
-async function hubFetch(path, options = {}) {
-  const headers = { ...(options.headers || {}) };
-  if (options.token) {
-    headers.Authorization = `Bearer ${options.token}`;
-  }
-  if (options.body && !headers["Content-Type"]) {
-    headers["Content-Type"] = "application/json";
-  }
-  const response = await fetch(`${BASE_URL}${path}`, {
-    ...options,
-    headers,
-    body: options.body ? JSON.stringify(options.body) : undefined,
-  });
-  return response;
-}
 
 export async function convertImage(buffer, job) {
   if (isHeifConvertJob(job, buffer)) {
-    return runOnWarmConverterSlot(() => convertHeifWithSystemVips(buffer, job));
+    return runOnWarmConverterSlot(() => convertHeifBuffer(buffer, job));
   }
 
   let pipeline = sharp(buffer, { failOn: "none" });
@@ -62,28 +46,17 @@ export async function convertImage(buffer, job) {
 /**
  * @param {object} job
  * @param {string} token
- * @param {{ onDecodeStart?: () => void }} [hooks]
+ * @param {{ inputStagingPath?: string, onDecodeStart?: () => void }} [opts]
  */
-export async function runConvertJob(job, token, hooks = {}) {
+export async function runConvertJob(job, token, opts = {}) {
   const needsHubBearer = /\/api\/compute\/agent\//.test(String(job.input_url || ""));
   const relayHeaders = needsHubBearer ? { Authorization: `Bearer ${token}` } : {};
-  const inputRes = await fetch(job.input_url, { headers: relayHeaders });
-  if (!inputRes.ok) {
-    throw new Error(`input download ${inputRes.status}`);
-  }
-  const inputBuffer = Buffer.from(await inputRes.arrayBuffer());
-  const expectedLen = inputRes.headers.get("content-length");
-  if (expectedLen) {
-    const expected = Number(expectedLen);
-    if (Number.isFinite(expected) && expected > 0 && inputBuffer.length !== expected) {
-      throw new Error(
-        `input size mismatch got=${inputBuffer.length} expected=${expected}`
-      );
-    }
-  }
-  assertJobInputBuffer(inputBuffer, job);
 
-  hooks.onDecodeStart?.();
+  const inputBuffer = opts.inputStagingPath
+    ? await readFile(opts.inputStagingPath)
+    : await downloadJobInput(job, token);
+
+  opts.onDecodeStart?.();
 
   const audit = auditMetaFromJob(job);
   void writeConvertAudit(audit, "デコード開始").catch(() => {});

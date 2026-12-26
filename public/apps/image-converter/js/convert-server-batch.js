@@ -13,14 +13,16 @@ import {
 } from "./batch-debug-log.js";
 
 /** デプロイ識別（古いバンドル検知用） */
-export const SERVER_BATCH_CLIENT_BUILD = "20251226j";
+export const SERVER_BATCH_CLIENT_BUILD = "20251226k";
 
 export const SERVER_BATCH_POLL_PARALLEL = 24;
 
 const BATCH_STATUS_POLL_MS = 250;
 const BATCH_STATUS_POLL_MS_FAST = 120;
 const BATCH_STATUS_MAX_ATTEMPTS = 600;
-const BATCH_STATUS_INITIAL_WAIT_MS = 9500;
+/** 旧: 9.5s 固定待機は進捗表示を遅らせるだけだったため廃止 */
+const BATCH_STATUS_INITIAL_WAIT_MS = 0;
+const BATCH_STATUS_FIRST_POLL_MS = 80;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -274,10 +276,20 @@ async function waitForBatchReady(batchId, fileCount, marks, fileMeta) {
   let lastDone = -1;
   let lastCompleted = 0;
 
-  icvBatchLog("status", `初期待機 ${BATCH_STATUS_INITIAL_WAIT_MS}ms`, {
-    reason: "エージェント並列変換の立ち上げ待ち",
-  });
-  await sleep(BATCH_STATUS_INITIAL_WAIT_MS);
+  if (BATCH_STATUS_INITIAL_WAIT_MS > 0) {
+    icvBatchLog("status", `初期待機 ${BATCH_STATUS_INITIAL_WAIT_MS}ms`, {
+      reason: "エージェント並列変換の立ち上げ待ち",
+    });
+    await sleep(BATCH_STATUS_INITIAL_WAIT_MS);
+  } else {
+    icvBatchLog("status", "即時ポーリング開始", {
+      firstPollDelayMs: BATCH_STATUS_FIRST_POLL_MS,
+    });
+    await sleep(BATCH_STATUS_FIRST_POLL_MS);
+  }
+
+  marks.convertNotifyMs = marks.convertAck;
+  marks.firstStatusPollStart = nowMs();
 
   for (let attempt = 0; attempt < BATCH_STATUS_MAX_ATTEMPTS; attempt += 1) {
     const tPoll = nowMs();
@@ -327,6 +339,21 @@ async function waitForBatchReady(batchId, fileCount, marks, fileMeta) {
       icvBatchError("status", "HTTP エラー", data);
       throw new Error("変換状態の取得に失敗しました");
     }
+    if (completed > 0 && marks.firstProgressAt == null) {
+      marks.firstProgressAt = nowMs();
+      icvBatchLog("status", "初回進捗（completed>0）", {
+        completed,
+        total,
+        clickToFirstProgressMs:
+          marks.uploadStart != null
+            ? Math.round(marks.firstProgressAt - marks.uploadStart)
+            : undefined,
+        convertAckToFirstProgressMs: Math.round(
+          marks.firstProgressAt - marks.convertAck
+        ),
+      });
+    }
+
     if (
       data.ready ||
       data.status === "done" ||

@@ -20,7 +20,7 @@ import {
 import { assignUniqueNames, downloadResultBundle, downloadOpfsFrameBundle, buildResultZipBlob, buildOpfsZipBlob, buildZipFilename } from "./js/download-bundle.js";
 import { mapPool } from "./js/async-pool.js";
 import { SERVER_CONVERT_CONCURRENCY, WORKER_POOL_SIZE } from "./js/worker-pool.js";
-import { convertServerImageBatch, SERVER_BATCH_CLIENT_BUILD } from "./js/convert-server-batch.js?v=20251226j";
+import { convertServerImageBatch, SERVER_BATCH_CLIENT_BUILD } from "./js/convert-server-batch.js?v=20251226k";
 import { convertImageToRaster } from "./js/convert-special.js";
 import { isCanvasRasterFormat } from "./js/convert-core.js";
 import { createCloudSaveModal } from "../../js/cloud-save-modal.js";
@@ -976,6 +976,7 @@ async function convertAll() {
   };
 
   if (serverImageTargets.length > 0) {
+    console.info(`[ICV-batch] クライアント build=${SERVER_BATCH_CLIENT_BUILD}`);
     showConvertOverlay("サーバーへ送信中…", 8);
     await runServerImageBatch(serverImageTargets, options, {
       reportProgress,
