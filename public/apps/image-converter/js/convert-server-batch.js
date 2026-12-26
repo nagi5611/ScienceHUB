@@ -5,7 +5,7 @@
 import { mapPool } from "./async-pool.js";
 
 /** デプロイ識別（古いバンドル検知用） */
-export const SERVER_BATCH_CLIENT_BUILD = "20251226c";
+export const SERVER_BATCH_CLIENT_BUILD = "20251226d";
 
 export const SERVER_BATCH_POLL_PARALLEL = 24;
 
@@ -189,39 +189,33 @@ async function probeBatchItemsReady(fileCount, payloadBase) {
  * @param {{ batchId: string, format: string, quality: number, maxEdge: number }} payloadBase
  */
 async function fetchBatchItemOnce(index, payloadBase) {
-  const response = await fetch("/api/image-converter/convert-batch-item", {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ...payloadBase, index }),
-  });
-
-  if (response.status === 202) {
-    await sleep(80);
-    const retry = await fetch("/api/image-converter/convert-batch-item", {
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    const response = await fetch("/api/image-converter/convert-batch-item", {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ...payloadBase, index }),
     });
-    if (!retry.ok) {
-      return { ok: false, error: "サーバー変換に失敗しました" };
-    }
-    return readBatchItemBlob(retry);
-  }
 
-  if (!response.ok) {
-    let message = "サーバー変換に失敗しました";
-    try {
-      const data = await response.json();
-      if (data?.error) message = data.error;
-    } catch {
-      /* ignore */
+    if (response.status === 202) {
+      await sleep(attempt < 10 ? 80 : 200);
+      continue;
     }
-    return { ok: false, error: message };
-  }
 
-  return readBatchItemBlob(response);
+    if (!response.ok) {
+      let message = "サーバー変換に失敗しました";
+      try {
+        const data = await response.json();
+        if (data?.error) message = data.error;
+      } catch {
+        /* ignore */
+      }
+      return { ok: false, error: message };
+    }
+
+    return readBatchItemBlob(response);
+  }
+  return { ok: false, error: "変換結果の取得がタイムアウトしました" };
 }
 
 /**

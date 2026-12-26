@@ -20,7 +20,7 @@ import {
 import { assignUniqueNames, downloadResultBundle, downloadOpfsFrameBundle, buildResultZipBlob, buildOpfsZipBlob, buildZipFilename } from "./js/download-bundle.js";
 import { mapPool } from "./js/async-pool.js";
 import { SERVER_CONVERT_CONCURRENCY, WORKER_POOL_SIZE } from "./js/worker-pool.js";
-import { convertServerImageBatch } from "./js/convert-server-batch.js?v=20251226c";
+import { convertServerImageBatch } from "./js/convert-server-batch.js?v=20251226d";
 import { convertImageToRaster } from "./js/convert-special.js";
 import { isCanvasRasterFormat } from "./js/convert-core.js";
 import { createCloudSaveModal } from "../../js/cloud-save-modal.js";
@@ -147,11 +147,24 @@ function scheduleRender() {
   });
 }
 
-/** 変換オーバーレイを表示（無効化） */
-function showConvertOverlay(_text, _progress = 0) {}
+/** 変換オーバーレイを表示 */
+function showConvertOverlay(text, progress = 0) {
+  if (!convertOverlay) return;
+  if (convertOverlayText) convertOverlayText.textContent = text;
+  if (convertProgressBar) {
+    const pct = Math.max(0, Math.min(100, progress));
+    convertProgressBar.style.width = `${pct}%`;
+  }
+  convertOverlay.hidden = false;
+  convertOverlay.setAttribute("aria-busy", "true");
+}
 
-/** 変換オーバーレイを非表示（無効化） */
-function hideConvertOverlay() {}
+/** 変換オーバーレイを非表示 */
+function hideConvertOverlay() {
+  if (!convertOverlay) return;
+  convertOverlay.hidden = true;
+  convertOverlay.setAttribute("aria-busy", "false");
+}
 
 /** PWA の SW 更新リロードを、キュー／変換中は延期する */
 function syncPwaReloadGuard() {

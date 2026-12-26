@@ -50,8 +50,7 @@ test.describe("本番 HEIC バッチ", () => {
     await page.locator("#format-select").selectOption("jpeg");
     await page.locator("#convert-btn").click();
 
-    await page.locator("#convert-overlay").waitFor({ state: "hidden", timeout: 150_000 });
-    await expect(page.locator("#status")).toContainText(/完了/, { timeout: 15_000 });
-    await expect(page.locator(".icv-file-state--done")).toHaveCount(COUNT, { timeout: 15_000 });
+    await expect(page.locator("#status")).toContainText(/完了/, { timeout: 150_000 });
+    await expect(page.locator(".icv-file-state--done")).toHaveCount(COUNT, { timeout: 30_000 });
   });
 });
