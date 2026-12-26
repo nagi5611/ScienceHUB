@@ -25,6 +25,10 @@ import {
   isComputeImageConvertEnabled,
 } from "../../lib/compute/gateway-client";
 import { COMPUTE_IMAGE_CONVERT_DOWN_MESSAGE } from "../../lib/compute/constants";
+import {
+  runBatchConvertJob,
+  tryStartBatchConvertJob,
+} from "../../lib/image-converter/batch-convert-runner";
 
 /** 一括アップロード時の R2 PUT 並列（A16 コア数に合わせる） */
 const UPLOAD_PARALLEL = 16;
@@ -117,11 +121,33 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     return jsonError("ファイルの受信に失敗しました", 500);
   }
 
+  const quality = Number(formData.get("quality") ?? 85);
+  const maxEdge = Number(formData.get("maxEdge") ?? 0);
+  const hubOrigin = new URL(context.request.url).origin;
+  let convertStarted = false;
+
+  const startParams = {
+    batchId,
+    hubOrigin,
+    auth,
+    format,
+    quality: Number.isFinite(quality) ? quality : 85,
+    maxEdge: Number.isFinite(maxEdge) ? maxEdge : 0,
+  };
+  const started = await tryStartBatchConvertJob(context.env, startParams);
+  if (started?.isNew) {
+    context.waitUntil(runBatchConvertJob(context.env, startParams, started.meta));
+    convertStarted = true;
+  } else if (started) {
+    convertStarted = true;
+  }
+
   return Response.json({
     batchId,
     count: files.length,
     totalBytes,
     format,
+    convertStarted,
     files: meta.files.map((f) => ({ index: f.index, name: f.name })),
   });
 };

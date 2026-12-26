@@ -70,16 +70,21 @@ async function main() {
   const ingest = await ingestRes.json();
   const batchId = ingest.batchId;
 
-  const t1 = Date.now();
-  const startRes = await fetch(`${BASE}/api/image-converter/convert-batch-start`, {
-    method: "POST",
-    headers: { Cookie: cookie, "Content-Type": "application/json" },
-    body: JSON.stringify({ batchId, format: "jpeg", quality: 85, maxEdge: 1600 }),
-  });
-  if (!startRes.ok) throw new Error(`start ${startRes.status} ${await startRes.text()}`);
-  report.timings.startMs = Date.now() - t1;
+  report.timings.convertStartedOnIngest = Boolean(ingest.convertStarted);
 
   const convertStart = Date.now();
+  for (let i = 0; i < 600; i += 1) {
+    const st = await fetch(
+      `${BASE}/api/image-converter/convert-batch-status?batchId=${encodeURIComponent(batchId)}`,
+      { headers: { Cookie: cookie }, cache: "no-store" }
+    );
+    const data = await st.json();
+    if (data.ready) break;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  report.timings.convertWallMs = Date.now() - convertStart;
+
+  const downloadStart = Date.now();
   const indices = files.map((_, i) => i);
   let done = 0;
   let errors = 0;
@@ -87,30 +92,22 @@ async function main() {
 
   await Promise.all(
     indices.map(async (index) => {
-      for (let i = 0; i < 800; i += 1) {
-        const res = await fetch(`${BASE}/api/image-converter/convert-batch-item`, {
-          method: "POST",
-          headers: { Cookie: cookie, "Content-Type": "application/json" },
-          body: JSON.stringify({ batchId, index, format: "jpeg", quality: 85, maxEdge: 1600 }),
-        });
-        if (res.status === 202) {
-          await new Promise((r) => setTimeout(r, 100));
-          continue;
-        }
-        if (!res.ok) {
-          errors += 1;
-          return;
-        }
-        const buf = Buffer.from(await res.arrayBuffer());
-        totalBytes += buf.length;
-        done += 1;
+      const res = await fetch(`${BASE}/api/image-converter/convert-batch-item`, {
+        method: "POST",
+        headers: { Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ batchId, index, format: "jpeg", quality: 85, maxEdge: 1600 }),
+      });
+      if (!res.ok) {
+        errors += 1;
         return;
       }
-      errors += 1;
+      const buf = Buffer.from(await res.arrayBuffer());
+      totalBytes += buf.length;
+      done += 1;
     })
   );
 
-  report.timings.convertWallMs = Date.now() - convertStart;
+  report.timings.downloadMs = Date.now() - downloadStart;
   report.timings.totalWallMs = Date.now() - t0;
   report.results = { done, errors, totalBytes, batchId };
   report.goalUnder60s = report.timings.convertWallMs < 60_000;

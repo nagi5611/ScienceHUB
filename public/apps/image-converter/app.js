@@ -798,6 +798,16 @@ async function runServerImageBatch(targets, options, { reportProgress, onSuccess
         format: remoteFormat,
         quality: options.quality,
         maxEdge: options.maxEdge,
+        onPhase: (phase) => {
+          if (phase === "upload") {
+            showConvertOverlay("サーバーへ送信中…", 6);
+          } else if (phase === "convert") {
+            showConvertOverlay("サーバーで変換中…", 18);
+          } else if (phase === "download") {
+            showConvertOverlay("変換結果を受信中…", 78);
+          }
+          reportProgress();
+        },
       },
       {
         onResult: async (index, result) => {

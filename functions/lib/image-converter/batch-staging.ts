@@ -161,6 +161,74 @@ export async function putBatchItemStatus(
   });
 }
 
+/** 出力 R2 / 各 item ステータスから進捗を集計（job.json が古くても正確） */
+export async function summarizeBatchProgress(
+  env: Env,
+  batchId: string,
+  meta: BatchStagingMeta
+): Promise<{ completed: number; failed: number; total: number }> {
+  let completed = 0;
+  let failed = 0;
+  const total = meta.files.length;
+
+  await Promise.all(
+    meta.files.map(async (row) => {
+      const item = await getBatchItemStatus(env, batchId, row.index);
+      if (item?.state === "error") {
+        failed += 1;
+        return;
+      }
+      if (item?.state === "done") {
+        completed += 1;
+        return;
+      }
+      const out = await env.FILES.get(batchOutputKey(batchId, row.index));
+      if (out && out.size > 0) {
+        completed += 1;
+      }
+    })
+  );
+
+  return { completed, failed, total };
+}
+
+export async function finalizeBatchJobIfComplete(
+  env: Env,
+  batchId: string,
+  meta: BatchStagingMeta
+): Promise<BatchJobState | null> {
+  const job = await getBatchJobState(env, batchId);
+  if (!job) return null;
+
+  const progress = await summarizeBatchProgress(env, batchId, meta);
+  const doneCount = progress.completed + progress.failed;
+  if (doneCount < progress.total) {
+    if (
+      job.completed !== progress.completed ||
+      job.failed !== progress.failed
+    ) {
+      await putBatchJobState(env, batchId, {
+        ...job,
+        completed: progress.completed,
+        failed: progress.failed,
+      });
+    }
+    return job;
+  }
+
+  const next: BatchJobState = {
+    ...job,
+    completed: progress.completed,
+    failed: progress.failed,
+    status: progress.failed > 0 && progress.completed === 0 ? "failed" : "done",
+    finished_at: job.finished_at ?? Date.now(),
+  };
+  if (job.status !== next.status || job.completed !== next.completed) {
+    await putBatchJobState(env, batchId, next);
+  }
+  return next;
+}
+
 export async function deleteBatchStaging(env: Env, batchId: string, meta: BatchStagingMeta): Promise<void> {
   const keys = [
     batchMetaKey(batchId),

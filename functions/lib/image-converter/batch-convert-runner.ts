@@ -27,12 +27,14 @@ import { convertServerImageViaCloudflareWorker } from "./server-convert-cf";
 import {
   batchOutputKey,
   batchStagingInputRelayUrl,
+  finalizeBatchJobIfComplete,
   getBatchItemStatus,
   getBatchJobState,
   getBatchStagingMeta,
   putBatchItemStatus,
   putBatchJobState,
   readBatchStagedFile,
+  summarizeBatchProgress,
   type BatchItemStatus,
   type BatchJobState,
 } from "./batch-staging";
@@ -154,7 +156,7 @@ export async function runBatchConvertJob(
         (batch.ok ? batch.results : batch.results ?? []).map((r) => [r.job_id, r])
       );
 
-      await mapPool(planned, BATCH_CONVERT_PARALLEL, async (plan) => {
+      const copyResults = await mapPool(planned, BATCH_CONVERT_PARALLEL, async (plan) => {
         const outcome = outcomeByJob.get(plan.jobId);
         const mime = getServerOutputMime(params.format);
 
@@ -179,7 +181,7 @@ export async function runBatchConvertJob(
             state: "done",
             mime,
           });
-          completed += 1;
+          return { ok: true as const };
         } catch (error) {
           const message =
             error instanceof Error ? error.message : "サーバー変換に失敗しました";
@@ -187,11 +189,14 @@ export async function runBatchConvertJob(
             state: "error",
             error: message,
           });
-          failed += 1;
+          return { ok: false as const };
         } finally {
           await deleteComputeJobObjects(env, "", plan.outputKey);
         }
       });
+
+      completed = copyResults.filter((r) => r.ok).length;
+      failed = copyResults.length - completed;
     } else {
       await mapPool(files, BATCH_CONVERT_PARALLEL, async (row) => {
         await putBatchItemStatus(env, params.batchId, row.index, { state: "running" });
@@ -281,14 +286,13 @@ export async function fetchBatchItemConvertResult(
     };
   }
 
-  const job = await getBatchJobState(env, batchId);
-  if (
-    !job ||
-    job.status === "running" ||
-    itemStatus?.state === "pending" ||
-    itemStatus?.state === "running"
-  ) {
-    return { ready: false, status: itemStatus?.state ?? "pending" };
+  const meta = await getBatchStagingMeta(env, batchId);
+  if (meta) {
+    const progress = await summarizeBatchProgress(env, batchId, meta);
+    if (progress.completed + progress.failed < progress.total) {
+      await finalizeBatchJobIfComplete(env, batchId, meta);
+      return { ready: false, status: itemStatus?.state ?? "pending" };
+    }
   }
 
   return {
