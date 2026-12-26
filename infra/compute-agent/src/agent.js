@@ -144,7 +144,7 @@ function pumpJobQueue() {
 async function runQueuedJob({ job, token, ws }) {
   const jobId = job.job_id;
   const audit = auditMetaFromJob(job);
-  await writeConvertAudit(audit, "変換を試行");
+  void writeConvertAudit(audit, "変換を試行").catch(() => {});
   log(`job ${jobId} started (${jobsRunning}/${MAX_PARALLEL} slots)`);
   try {
     await handleJob(job, token);

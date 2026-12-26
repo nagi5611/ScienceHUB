@@ -49,6 +49,29 @@ type QueuedDispatch = {
 };
 
 const DISPATCH_TIMEOUT_MS = 120_000;
+const DISPATCH_BATCH_MAX_PARALLEL = 16;
+
+async function mapPool<T, R>(
+  items: T[],
+  concurrency: number,
+  fn: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  const results: R[] = new Array(items.length);
+  let nextIndex = 0;
+
+  async function worker(): Promise<void> {
+    while (nextIndex < items.length) {
+      const index = nextIndex;
+      nextIndex += 1;
+      results[index] = await fn(items[index]!, index);
+    }
+  }
+
+  await Promise.all(Array.from({ length: limit }, () => worker()));
+  return results;
+}
 
 function parseMessage(raw: string): Record<string, unknown> | null {
   try {
@@ -356,6 +379,60 @@ export class ComputeHub extends DurableObject<ComputeHubEnv> {
         );
       }
       return Response.json({ ok: true });
+    }
+
+    if (url.pathname === "/internal/dispatch-batch" && request.method === "POST") {
+      if (!this.checkInternalSecret(request)) {
+        return Response.json({ error: "unauthorized" }, { status: 401 });
+      }
+      let body: { jobs?: JobPayload[]; parallel?: number };
+      try {
+        body = await request.json();
+      } catch {
+        return Response.json({ error: "invalid json" }, { status: 400 });
+      }
+      const jobs = Array.isArray(body.jobs) ? body.jobs : [];
+      if (jobs.length === 0 || jobs.length > 64) {
+        return Response.json({ error: "invalid jobs" }, { status: 400 });
+      }
+      for (const job of jobs) {
+        if (!job.job_id?.trim() || job.type !== "image_convert") {
+          return Response.json({ error: "invalid job in batch" }, { status: 400 });
+        }
+      }
+
+      if (this.countOnlineNodes("image_convert") === 0) {
+        return Response.json({ error: "画像変換用サーバーがダウン" }, { status: 503 });
+      }
+
+      const parallel = Math.max(
+        1,
+        Math.min(DISPATCH_BATCH_MAX_PARALLEL, Number(body.parallel) || DISPATCH_BATCH_MAX_PARALLEL)
+      );
+
+      const outcomes = await mapPool(jobs, parallel, async (job) => {
+        const done = await this.enqueueDispatch(job);
+        return {
+          job_id: job.job_id,
+          ok: done.ok,
+          error: done.error,
+        };
+      });
+
+      const failed = outcomes.filter((o) => !o.ok);
+      if (failed.length === outcomes.length) {
+        const first = failed[0];
+        return Response.json(
+          { error: first?.error || "変換に失敗しました", results: outcomes },
+          { status: 502 }
+        );
+      }
+
+      return Response.json({
+        ok: true,
+        results: outcomes,
+        failed: failed.length,
+      });
     }
 
     if (url.pathname === "/ws") {

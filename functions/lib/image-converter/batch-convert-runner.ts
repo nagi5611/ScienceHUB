@@ -1,10 +1,11 @@
 /**
- * ステージング済みバッチを Hub 側で一括並列変換（枚数分の同期 HTTP をクライアントに載せない）
+ * ステージング済みバッチを Hub 側で一括並列変換
  */
 
 import type { Env } from "../types";
 import type { SessionUser } from "../types";
 import {
+  getFileExtension,
   getServerOutputMime,
   type ServerOutputFormat,
 } from "./cloudflare-images";
@@ -14,15 +15,18 @@ import {
   sanitizeComputeConvertFilename,
 } from "../compute/audit-label";
 import {
+  dispatchImageConvertBatch,
   isComputeGatewayConfigured,
   isComputeImageConvertEnabled,
+  queryImageConvertCapacity,
+  type DispatchImageConvertParams,
 } from "../compute/gateway-client";
-import { convertBatchStagedImageViaCompute } from "../compute/dispatch-image";
+import { COMPUTE_IMAGE_CONVERT_DOWN_MESSAGE } from "../compute/constants";
+import { createComputeJobId, deleteComputeJobObjects, resolveComputeJobRelayUrls } from "../compute/presign-job";
 import { convertServerImageViaCloudflareWorker } from "./server-convert-cf";
 import {
-  batchItemStatusKey,
-  batchJobKey,
   batchOutputKey,
+  batchStagingInputRelayUrl,
   getBatchItemStatus,
   getBatchJobState,
   getBatchStagingMeta,
@@ -33,7 +37,6 @@ import {
   type BatchJobState,
 } from "./batch-staging";
 
-/** Compute Agent のコア数に合わせる（A16 = 16） */
 export const BATCH_CONVERT_PARALLEL = 16;
 
 export interface StartBatchConvertParams {
@@ -45,7 +48,6 @@ export interface StartBatchConvertParams {
   maxEdge: number;
 }
 
-/** 変換ジョブを登録（既に running / done なら false） */
 export async function tryStartBatchConvertJob(
   env: Env,
   params: StartBatchConvertParams
@@ -83,6 +85,14 @@ export async function tryStartBatchConvertJob(
   return { job, meta, isNew: true };
 }
 
+type PlannedComputeJob = {
+  index: number;
+  name: string;
+  jobId: string;
+  outputKey: string;
+  dispatch: DispatchImageConvertParams;
+};
+
 export async function runBatchConvertJob(
   env: Env,
   params: StartBatchConvertParams,
@@ -95,37 +105,97 @@ export async function runBatchConvertJob(
   let completed = 0;
   let failed = 0;
 
+  const requestedAt = new Date().toISOString();
+  const requestedByLabel = buildComputeConvertRequestedByLabel(params.auth);
+
   try {
-    await mapPool(files, BATCH_CONVERT_PARALLEL, async (row) => {
-      await putBatchItemStatus(env, params.batchId, row.index, {
-        state: "running",
+    if (useCompute) {
+      const capacity = await queryImageConvertCapacity(env);
+      if (!capacity.ok || !capacity.available) {
+        throw new Error(COMPUTE_IMAGE_CONVERT_DOWN_MESSAGE);
+      }
+
+      const planned: PlannedComputeJob[] = files.map((row) => {
+        const jobId = createComputeJobId();
+        const relay = resolveComputeJobRelayUrls(jobId, params.hubOrigin);
+        return {
+          index: row.index,
+          name: row.name,
+          jobId,
+          outputKey: relay.outputKey,
+          dispatch: {
+            jobId,
+            inputGetUrl: batchStagingInputRelayUrl(params.hubOrigin, params.batchId, row.index),
+            outputPutUrl: relay.outputPutUrl,
+            format: params.format,
+            quality: params.quality,
+            maxEdge: params.maxEdge,
+            inputExt: getFileExtension(row.name),
+            sourceFilename: sanitizeComputeConvertFilename(row.name),
+            requestedByLabel,
+            requestedAt,
+          },
+        };
       });
 
-      try {
-        let mime = getServerOutputMime(params.format);
-        let body: ArrayBuffer;
+      await Promise.all(
+        planned.map((p) =>
+          putBatchItemStatus(env, params.batchId, p.index, { state: "running" })
+        )
+      );
 
-        if (useCompute) {
-          const result = await convertBatchStagedImageViaCompute(
-            env,
-            {
-              batchId: params.batchId,
-              index: row.index,
-              sourceFilename: sanitizeComputeConvertFilename(row.name),
-              format: params.format,
-              quality: params.quality,
-              maxEdge: params.maxEdge,
-              requestedByLabel: buildComputeConvertRequestedByLabel(params.auth),
-              requestedAt: new Date().toISOString(),
-            },
-            params.hubOrigin
-          );
-          if (!result.ok) {
-            throw new Error(result.error);
+      const batch = await dispatchImageConvertBatch(
+        env,
+        planned.map((p) => p.dispatch),
+        { parallel: BATCH_CONVERT_PARALLEL }
+      );
+
+      const outcomeByJob = new Map(
+        (batch.ok ? batch.results : batch.results ?? []).map((r) => [r.job_id, r])
+      );
+
+      await mapPool(planned, BATCH_CONVERT_PARALLEL, async (plan) => {
+        const outcome = outcomeByJob.get(plan.jobId);
+        const mime = getServerOutputMime(params.format);
+
+        try {
+          if (!batch.ok && !outcome?.ok) {
+            throw new Error(batch.error ?? outcome?.error ?? "dispatch batch failed");
           }
-          body = result.body;
-          mime = result.mime;
-        } else {
+          if (!outcome?.ok) {
+            throw new Error(outcome?.error ?? "変換に失敗しました");
+          }
+
+          const output = await env.FILES.get(plan.outputKey);
+          if (!output || output.size === 0) {
+            throw new Error("変換結果が見つかりません");
+          }
+
+          const body = await output.arrayBuffer();
+          await env.FILES.put(batchOutputKey(params.batchId, plan.index), body, {
+            httpMetadata: { contentType: mime },
+          });
+          await putBatchItemStatus(env, params.batchId, plan.index, {
+            state: "done",
+            mime,
+          });
+          completed += 1;
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message : "サーバー変換に失敗しました";
+          await putBatchItemStatus(env, params.batchId, plan.index, {
+            state: "error",
+            error: message,
+          });
+          failed += 1;
+        } finally {
+          await deleteComputeJobObjects(env, "", plan.outputKey);
+        }
+      });
+    } else {
+      await mapPool(files, BATCH_CONVERT_PARALLEL, async (row) => {
+        await putBatchItemStatus(env, params.batchId, row.index, { state: "running" });
+        try {
           const file = await readBatchStagedFile(env, params.batchId, row.index, meta);
           if (!file) throw new Error("ステージングされたファイルが見つかりません");
           const result = await convertServerImageViaCloudflareWorker(
@@ -136,37 +206,37 @@ export async function runBatchConvertJob(
             params.maxEdge
           );
           if (!result.ok) throw new Error(result.error);
-          body = result.body;
-          mime = result.mime;
+          await env.FILES.put(batchOutputKey(params.batchId, row.index), result.body, {
+            httpMetadata: { contentType: result.mime },
+          });
+          await putBatchItemStatus(env, params.batchId, row.index, {
+            state: "done",
+            mime: result.mime,
+          });
+          completed += 1;
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message : "サーバー変換に失敗しました";
+          await putBatchItemStatus(env, params.batchId, row.index, {
+            state: "error",
+            error: message,
+          });
+          failed += 1;
         }
-
-        await env.FILES.put(batchOutputKey(params.batchId, row.index), body, {
-          httpMetadata: { contentType: mime },
-        });
-        await putBatchItemStatus(env, params.batchId, row.index, {
-          state: "done",
-          mime,
-        });
-        completed += 1;
-      } catch (error) {
-        const message =
-          error instanceof Error ? error.message : "サーバー変換に失敗しました";
-        await putBatchItemStatus(env, params.batchId, row.index, {
+      });
+    }
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "バッチ変換の開始に失敗しました";
+    await Promise.all(
+      files.map((row) =>
+        putBatchItemStatus(env, params.batchId, row.index, {
           state: "error",
           error: message,
-        });
-        failed += 1;
-      }
-
-      const job = await getBatchJobState(env, params.batchId);
-      if (job) {
-        await putBatchJobState(env, params.batchId, {
-          ...job,
-          completed,
-          failed,
-        });
-      }
-    });
+        })
+      )
+    );
+    failed = files.length;
   } finally {
     const job = await getBatchJobState(env, params.batchId);
     if (job) {
@@ -181,13 +251,12 @@ export async function runBatchConvertJob(
   }
 }
 
-/** クライアントが 1 枚分の結果を取得（変換中は null） */
 export async function fetchBatchItemConvertResult(
   env: Env,
   batchId: string,
   index: number
 ): Promise<
-  | { ready: true; body: ArrayBuffer; mime: string }
+  | { ready: true; mime: string; stream: ReadableStream }
   | { ready: false; status: BatchItemStatus["state"]; error?: string }
 > {
   const itemStatus = await getBatchItemStatus(env, batchId, index);
@@ -205,11 +274,20 @@ export async function fetchBatchItemConvertResult(
       output.httpMetadata?.contentType ??
       itemStatus?.mime ??
       "application/octet-stream";
-    return { ready: true, body: await output.arrayBuffer(), mime };
+    return {
+      ready: true,
+      mime,
+      stream: output.body,
+    };
   }
 
   const job = await getBatchJobState(env, batchId);
-  if (!job || job.status === "running" || itemStatus?.state === "pending" || itemStatus?.state === "running") {
+  if (
+    !job ||
+    job.status === "running" ||
+    itemStatus?.state === "pending" ||
+    itemStatus?.state === "running"
+  ) {
     return { ready: false, status: itemStatus?.state ?? "pending" };
   }
 

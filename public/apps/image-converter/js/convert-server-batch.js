@@ -7,7 +7,7 @@ import { mapPool } from "./async-pool.js";
 /** 結果ポーリングの同時接続（軽量 GET/POST） */
 export const SERVER_BATCH_POLL_PARALLEL = 24;
 
-const POLL_INTERVAL_MS = 350;
+const POLL_INTERVAL_MS = 120;
 const POLL_MAX_ATTEMPTS = 600;
 
 function sleep(ms) {

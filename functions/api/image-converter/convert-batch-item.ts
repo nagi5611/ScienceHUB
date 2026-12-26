@@ -96,7 +96,7 @@ async function handleBatchItem(context: Parameters<PagesFunction<Env>>[0]): Prom
 
   const result = await fetchBatchItemConvertResult(context.env, batchId, index);
   if (result.ready) {
-    return new Response(result.body, {
+    return new Response(result.stream, {
       headers: {
         "Content-Type": result.mime,
         "Cache-Control": "private, no-store",

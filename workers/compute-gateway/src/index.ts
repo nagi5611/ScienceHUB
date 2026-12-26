@@ -24,6 +24,7 @@ export default {
     if (
       url.pathname === "/ws" ||
       url.pathname === "/internal/dispatch" ||
+      url.pathname === "/internal/dispatch-batch" ||
       url.pathname === "/internal/capacity"
     ) {
       return getHubStub(env).fetch(request);
