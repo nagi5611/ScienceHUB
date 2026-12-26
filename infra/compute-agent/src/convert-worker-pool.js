@@ -24,6 +24,7 @@ export class ConvertWorkerPool {
 
   async start() {
     if (this.started) return;
+    const readyPromises = [];
     for (let i = 0; i < this.size; i += 1) {
       const child = fork(SLOT_ENTRY, [], {
         env: {
@@ -50,9 +51,9 @@ export class ConvertWorkerPool {
       this.attachSlotListeners(child);
       this.slots.push(child);
       this.idle.push(child);
-      // 起動時 CPU スパイクを抑えつつ温める
-      await ready;
+      readyPromises.push(ready);
     }
+    await Promise.all(readyPromises);
     this.started = true;
     console.log(
       `[compute-agent] convert worker pool ready (${this.size} persistent slots)`

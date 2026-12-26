@@ -25,6 +25,7 @@ import {
   isComputeImageConvertEnabled,
 } from "../../lib/compute/gateway-client";
 import { COMPUTE_IMAGE_CONVERT_DOWN_MESSAGE } from "../../lib/compute/constants";
+import { runFusedUploadAndDispatch } from "../../lib/image-converter/batch-fused-dispatch";
 import {
   runBatchConvertJob,
   tryStartBatchConvertJob,
@@ -102,18 +103,6 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   };
 
   try {
-    await mapPool(files, UPLOAD_PARALLEL, async (file, index) => {
-      if (!file.size) {
-        throw new Error(`empty file: ${file.name}`);
-      }
-      const body =
-        typeof file.stream === "function" ? file.stream() : await file.arrayBuffer();
-      await context.env.FILES.put(batchInputKey(batchId, index), body, {
-        httpMetadata: {
-          contentType: file.type || "application/octet-stream",
-        },
-      });
-    });
     await putBatchStagingMeta(context.env, batchId, meta);
   } catch {
     return jsonError("ファイルの受信に失敗しました", 500);
@@ -134,7 +123,26 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   };
   const started = await tryStartBatchConvertJob(context.env, startParams);
   if (started?.isNew) {
-    context.waitUntil(runBatchConvertJob(context.env, startParams, started.meta));
+    if (useCompute) {
+      context.waitUntil(
+        runFusedUploadAndDispatch(context.env, startParams, started.meta, files)
+      );
+    } else {
+      context.waitUntil(
+        (async () => {
+          await mapPool(files, UPLOAD_PARALLEL, async (file, index) => {
+            const body =
+              typeof file.stream === "function" ? file.stream() : await file.arrayBuffer();
+            await context.env.FILES.put(batchInputKey(batchId, index), body, {
+              httpMetadata: {
+                contentType: file.type || "application/octet-stream",
+              },
+            });
+          });
+          await runBatchConvertJob(context.env, startParams, started.meta);
+        })()
+      );
+    }
     convertStarted = true;
   } else if (started) {
     convertStarted = true;

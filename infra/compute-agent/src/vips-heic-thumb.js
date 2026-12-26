@@ -49,18 +49,31 @@ export async function tryVipsHeicExport(buffer, job) {
   await writeFile(inp, buffer);
   try {
     if (format === "jpeg" && maxEdge > 0) {
-      const thumb = join(tmpdir(), `shcn-vx-${id}-thumb.jpg`);
       const out = join(tmpdir(), `shcn-vx-${id}.jpg`);
-      temps.push(thumb, out);
-      await runVips([
-        "thumbnail",
-        inp,
-        thumb,
-        String(maxEdge),
-        "--size",
-        "down",
-      ]);
-      await runVips(["jpegsave", thumb, out, "--Q", String(quality), "--strip"]);
+      temps.push(out);
+      try {
+        await runVips([
+          "thumbnail",
+          inp,
+          out,
+          String(maxEdge),
+          "--size",
+          "down",
+          `[Q=${quality},strip]`,
+        ]);
+      } catch {
+        const thumb = join(tmpdir(), `shcn-vx-${id}-thumb.jpg`);
+        temps.push(thumb);
+        await runVips([
+          "thumbnail",
+          inp,
+          thumb,
+          String(maxEdge),
+          "--size",
+          "down",
+        ]);
+        await runVips(["jpegsave", thumb, out, "--Q", String(quality), "--strip"]);
+      }
       return readFile(out);
     }
 

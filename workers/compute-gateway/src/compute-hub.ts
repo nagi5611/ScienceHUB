@@ -49,7 +49,7 @@ type QueuedDispatch = {
 };
 
 const DISPATCH_TIMEOUT_MS = 120_000;
-const DISPATCH_BATCH_MAX_PARALLEL = 16;
+const DISPATCH_BATCH_MAX_PARALLEL = 27;
 
 async function mapPool<T, R>(
   items: T[],

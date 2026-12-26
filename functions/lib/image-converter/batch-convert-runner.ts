@@ -40,7 +40,7 @@ import {
   type BatchJobState,
 } from "./batch-staging";
 
-export const BATCH_CONVERT_PARALLEL = 16;
+export const BATCH_CONVERT_PARALLEL = 27;
 
 export interface StartBatchConvertParams {
   batchId: string;

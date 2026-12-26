@@ -20,14 +20,14 @@ const MAX_PARALLEL = Math.max(
   1,
   Math.min(
     256,
-    Number(process.env.COMPUTE_MAX_PARALLEL) || CPU_CORES || 16
+    Number(process.env.COMPUTE_MAX_PARALLEL) || Math.max(CPU_CORES, 27) || 27
   )
 );
 const MAX_DOWNLOAD_INFLIGHT = Math.max(
   MAX_PARALLEL,
   Math.min(
     64,
-    Number(process.env.COMPUTE_MAX_DOWNLOAD_INFLIGHT) || MAX_PARALLEL + 11
+    Number(process.env.COMPUTE_MAX_DOWNLOAD_INFLIGHT) || 32
   )
 );
 
