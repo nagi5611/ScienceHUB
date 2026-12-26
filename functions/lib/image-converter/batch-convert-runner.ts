@@ -169,6 +169,11 @@ export async function runBatchConvertJob(
             throw new Error(outcome?.error ?? "変換に失敗しました");
           }
 
+          const existing = await getBatchItemStatus(env, params.batchId, plan.index);
+          if (existing?.state === "done") {
+            return { ok: true as const };
+          }
+
           const output = await env.FILES.get(batchOutputKey(params.batchId, plan.index));
           if (!output || output.size === 0) {
             throw new Error("変換結果が見つかりません");

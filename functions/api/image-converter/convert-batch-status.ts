@@ -9,11 +9,9 @@ import { requireUser } from "../../lib/auth";
 import { canUserAccessApp } from "../../lib/apps";
 import { IMAGE_CONVERTER_APP_SLUG } from "../../lib/image-converter/cloudflare-images";
 import {
-  finalizeBatchJobIfComplete,
-  getBatchJobState,
+  getBatchProgressForPoll,
   getBatchStagingMeta,
   isBatchStagingExpired,
-  summarizeBatchProgress,
 } from "../../lib/image-converter/batch-staging";
 
 export const onRequestGet: PagesFunction<Env> = async (context) => {
@@ -39,40 +37,22 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     return jsonError("バッチの有効期限が切れました", 410);
   }
 
-  let job = await getBatchJobState(context.env, batchId);
+  const { job, completed, failed, total } = await getBatchProgressForPoll(
+    context.env,
+    batchId,
+    meta
+  );
 
-  let progress: { completed: number; failed: number; total: number };
-  if (job?.status === "done") {
-    progress = {
-      completed: job.completed,
-      failed: job.failed,
-      total: job.total,
-    };
-  } else {
-    progress = await summarizeBatchProgress(context.env, batchId, meta);
-    if (job) {
-      job = (await finalizeBatchJobIfComplete(context.env, batchId, meta)) ?? job;
-      if (job.status === "done") {
-        progress = {
-          completed: job.completed,
-          failed: job.failed,
-          total: job.total,
-        };
-      }
-    }
-  }
-
-  const doneCount = progress.completed + progress.failed;
+  const doneCount = completed + failed;
   const ready =
-    job?.status === "done" ||
-    (doneCount >= progress.total && progress.total > 0);
+    job?.status === "done" || (total > 0 && doneCount >= total);
 
   return Response.json({
     batchId,
     status: job?.status ?? (ready ? "done" : "pending"),
-    total: progress.total,
-    completed: progress.completed,
-    failed: progress.failed,
+    total,
+    completed,
+    failed,
     ready,
     started_at: job?.started_at,
     finished_at: job?.finished_at,

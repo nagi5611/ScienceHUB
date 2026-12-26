@@ -103,15 +103,12 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
   try {
     await mapPool(files, UPLOAD_PARALLEL, async (file, index) => {
-      const body = await file.arrayBuffer();
-      if (!body.byteLength) {
+      if (!file.size) {
         throw new Error(`empty file: ${file.name}`);
       }
-      if (file.size > 0 && body.byteLength !== file.size) {
-        throw new Error(`size mismatch: ${file.name}`);
-      }
-      const stream = typeof file.stream === "function" ? file.stream() : body;
-      await context.env.FILES.put(batchInputKey(batchId, index), stream, {
+      const body =
+        typeof file.stream === "function" ? file.stream() : await file.arrayBuffer();
+      await context.env.FILES.put(batchInputKey(batchId, index), body, {
         httpMetadata: {
           contentType: file.type || "application/octet-stream",
         },

@@ -5,15 +5,42 @@
 import { mapPool } from "./async-pool.js";
 
 /** デプロイ識別（古いバンドル検知用） */
-export const SERVER_BATCH_CLIENT_BUILD = "20251226e";
+export const SERVER_BATCH_CLIENT_BUILD = "20251226f";
 
 export const SERVER_BATCH_POLL_PARALLEL = 24;
 
-const BATCH_STATUS_POLL_MS = 150;
+const BATCH_STATUS_POLL_MS = 250;
+const BATCH_STATUS_POLL_MS_FAST = 120;
 const BATCH_STATUS_MAX_ATTEMPTS = 600;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function nowMs() {
+  return typeof performance !== "undefined" ? performance.now() : Date.now();
+}
+
+/**
+ * @param {Record<string, number>} marks
+ * @param {(detail: Record<string, unknown>) => void} [onTimings]
+ */
+function publishTimings(marks, onTimings) {
+  const segments = {
+    uploadMs: marks.uploadEnd - marks.uploadStart,
+    convertStartAckMs: marks.convertAck - marks.uploadStart,
+    agentAndQueueMs: marks.pollReady - marks.convertAck,
+    statusPollMs: marks.statusPollMs,
+    statusPollCount: marks.statusPollCount,
+    downloadMs: marks.downloadEnd - marks.pollReady,
+    totalClientMs: marks.downloadEnd - marks.uploadStart,
+    serverPhaseMs: marks.serverPhaseMs,
+  };
+  const payload = { marks, segments };
+  if (typeof globalThis !== "undefined") {
+    globalThis.__icvLastBatchTimings = payload;
+  }
+  onTimings?.(payload);
 }
 
 /**
@@ -23,11 +50,24 @@ function sleep(ms) {
  *   quality: number,
  *   maxEdge: number,
  *   onPhase?: (phase: 'upload' | 'convert' | 'download') => void,
+ *   onTimings?: (detail: Record<string, unknown>) => void,
  * }} options
  * @param {{ onResult?: (index: number, result: { ok: true, blob: Blob, mime: string } | { ok: false, error: string }) => void | Promise<void> }} [callbacks]
  */
 export async function convertServerImageBatch(files, options, callbacks = {}) {
   if (files.length === 0) return [];
+
+  /** @type {Record<string, number>} */
+  const marks = {
+    uploadStart: nowMs(),
+    uploadEnd: 0,
+    convertAck: 0,
+    pollReady: 0,
+    downloadEnd: 0,
+    statusPollMs: 0,
+    statusPollCount: 0,
+    serverPhaseMs: 0,
+  };
 
   options.onPhase?.("upload");
 
@@ -44,6 +84,8 @@ export async function convertServerImageBatch(files, options, callbacks = {}) {
     body: formData,
     credentials: "same-origin",
   });
+
+  marks.uploadEnd = nowMs();
 
   if (!ingestRes.ok) {
     let message = "サーバーへの一括送信に失敗しました";
@@ -74,6 +116,7 @@ export async function convertServerImageBatch(files, options, callbacks = {}) {
         maxEdge: options.maxEdge || 0,
       }),
     });
+    marks.convertAck = nowMs();
     if (!startRes.ok) {
       let message = "サーバーでの並列変換の開始に失敗しました";
       try {
@@ -84,6 +127,8 @@ export async function convertServerImageBatch(files, options, callbacks = {}) {
       }
       throw new Error(message);
     }
+  } else {
+    marks.convertAck = marks.uploadEnd;
   }
 
   const payloadBase = {
@@ -94,7 +139,11 @@ export async function convertServerImageBatch(files, options, callbacks = {}) {
   };
 
   options.onPhase?.("convert");
-  await waitForBatchReady(batchId, files.length, payloadBase);
+  const readyPayload = await waitForBatchReady(batchId, files.length, marks);
+  marks.pollReady = nowMs();
+  if (readyPayload?.phase_ms?.dispatch_ms) {
+    marks.serverPhaseMs = readyPayload.phase_ms.dispatch_ms;
+  }
 
   options.onPhase?.("download");
 
@@ -112,6 +161,8 @@ export async function convertServerImageBatch(files, options, callbacks = {}) {
       }
     });
   } finally {
+    marks.downloadEnd = nowMs();
+    publishTimings(marks, options.onTimings);
     await fetch("/api/image-converter/convert-batch-discard", {
       method: "POST",
       credentials: "same-origin",
@@ -126,14 +177,21 @@ export async function convertServerImageBatch(files, options, callbacks = {}) {
 /**
  * @param {string} batchId
  * @param {number} fileCount
- * @param {{ batchId: string, format: string, quality: number, maxEdge: number }} payloadBase
+ * @param {Record<string, number>} marks
  */
-async function waitForBatchReady(batchId, fileCount, payloadBase) {
+async function waitForBatchReady(batchId, fileCount, marks) {
+  let pollInterval = BATCH_STATUS_POLL_MS_FAST;
+  let lastDone = -1;
+
   for (let attempt = 0; attempt < BATCH_STATUS_MAX_ATTEMPTS; attempt += 1) {
+    const tPoll = nowMs();
     const response = await fetch(
       `/api/image-converter/convert-batch-status?batchId=${encodeURIComponent(batchId)}`,
       { credentials: "same-origin", cache: "no-store" }
     );
+    marks.statusPollMs += nowMs() - tPoll;
+    marks.statusPollCount += 1;
+
     if (!response.ok) {
       throw new Error("変換状態の取得に失敗しました");
     }
@@ -147,7 +205,15 @@ async function waitForBatchReady(batchId, fileCount, payloadBase) {
     ) {
       return data;
     }
-    await sleep(BATCH_STATUS_POLL_MS);
+    if (done !== lastDone) {
+      lastDone = done;
+      pollInterval = BATCH_STATUS_POLL_MS_FAST;
+    } else if (marks.statusPollMs / Math.max(1, marks.statusPollCount) < 400) {
+      pollInterval = BATCH_STATUS_POLL_MS_FAST;
+    } else {
+      pollInterval = BATCH_STATUS_POLL_MS;
+    }
+    await sleep(pollInterval);
   }
 
   throw new Error("変換の完了を待ちきれませんでした");

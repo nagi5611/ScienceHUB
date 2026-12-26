@@ -20,7 +20,7 @@ import {
 import { assignUniqueNames, downloadResultBundle, downloadOpfsFrameBundle, buildResultZipBlob, buildOpfsZipBlob, buildZipFilename } from "./js/download-bundle.js";
 import { mapPool } from "./js/async-pool.js";
 import { SERVER_CONVERT_CONCURRENCY, WORKER_POOL_SIZE } from "./js/worker-pool.js";
-import { convertServerImageBatch } from "./js/convert-server-batch.js?v=20251226e";
+import { convertServerImageBatch } from "./js/convert-server-batch.js?v=20251226f";
 import { convertImageToRaster } from "./js/convert-special.js";
 import { isCanvasRasterFormat } from "./js/convert-core.js";
 import { createCloudSaveModal } from "../../js/cloud-save-modal.js";
@@ -676,6 +676,9 @@ function addFiles(fileListLike) {
   refreshOutputFormats();
   renderFileList();
   syncPwaReloadGuard();
+  if (added > 0) {
+    globalThis.__icvFilesReadyAt = performance.now();
+  }
 
   if (added > 0 && skipped > 0) {
     setStatus(`${added} 件追加、${skipped} 件は非対応形式のためスキップしました`, "warn");
@@ -811,6 +814,19 @@ async function runServerImageBatch(targets, options, { reportProgress, onSuccess
         format: remoteFormat,
         quality: options.quality,
         maxEdge: options.maxEdge,
+        onTimings: (payload) => {
+          const filesReadyAt = globalThis.__icvFilesReadyAt ?? performance.now();
+          const clickAt = globalThis.__icvConvertClickAt ?? performance.now();
+          const uploadStart = payload.marks.uploadStart;
+          globalThis.__icvLastBatchTimings = {
+            ...payload,
+            segments: {
+              ...payload.segments,
+              fileSelectToUploadStartMs: uploadStart - filesReadyAt,
+              convertClickToUploadStartMs: uploadStart - clickAt,
+            },
+          };
+        },
         onPhase: (phase) => {
           if (phase === "upload") {
             showConvertOverlay("サーバーへ送信中…", 6);
@@ -904,6 +920,9 @@ async function convertAll() {
     return;
   }
 
+  const convertClickAt = performance.now();
+  globalThis.__icvConvertClickAt = convertClickAt;
+
   setBatchConverting(true);
   showConvertOverlay("変換を準備中…", 0);
   setStatus("変換中…");
@@ -967,6 +986,13 @@ async function convertAll() {
         errorCount += 1;
       },
     });
+    if (globalThis.__icvLastBatchTimings?.segments) {
+      const uploadStart = globalThis.__icvLastBatchTimings.marks?.uploadStart;
+      if (typeof uploadStart === "number") {
+        globalThis.__icvLastBatchTimings.segments.displayDoneMs =
+          performance.now() - uploadStart;
+      }
+    }
   }
   if (localImageTargets.length > 0) {
     await runImagePool(localImageTargets, WORKER_POOL_SIZE);

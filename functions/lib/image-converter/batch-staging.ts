@@ -176,7 +176,89 @@ export async function putBatchItemStatus(
   });
 }
 
-/** 出力 R2 / 各 item ステータスから進捗を集計（job.json が古くても正確） */
+/** Agent の出力 PUT 後に job.completed を 1 件進める（軽量・並列向け） */
+export async function bumpBatchJobCompleted(env: Env, batchId: string): Promise<void> {
+  const job = await getBatchJobState(env, batchId);
+  if (!job || job.status !== "running") return;
+  const completed = Math.min(job.total, job.completed + 1);
+  const doneCount = completed + job.failed;
+  const status: BatchJobStatus = doneCount >= job.total ? "done" : "running";
+  await putBatchJobState(env, batchId, {
+    ...job,
+    completed,
+    status,
+    finished_at: status === "done" ? job.finished_at ?? Date.now() : job.finished_at,
+  });
+}
+
+/** R2 の出力件数で job.completed を同期（Agent の並列 PUT 向け） */
+export async function syncBatchJobOutputCount(
+  env: Env,
+  batchId: string
+): Promise<BatchJobState | null> {
+  const job = await getBatchJobState(env, batchId);
+  if (!job) return null;
+  if (job.status === "done") return job;
+
+  const listed = await env.FILES.list({
+    prefix: `${BATCH_PREFIX}${batchId}/out/`,
+    limit: Math.max(job.total + 8, 40),
+  });
+  const outputCount = listed.objects.filter((o) => o.size > 0).length;
+  const completed = Math.min(job.total, Math.max(job.completed, outputCount));
+  const doneCount = completed + job.failed;
+  const status: BatchJobStatus =
+    doneCount >= job.total ? "done" : job.status;
+  const next: BatchJobState = {
+    ...job,
+    completed,
+    status,
+    finished_at:
+      status === "done" ? job.finished_at ?? Date.now() : job.finished_at,
+  };
+  if (
+    next.completed !== job.completed ||
+    next.status !== job.status ||
+    next.finished_at !== job.finished_at
+  ) {
+    await putBatchJobState(env, batchId, next);
+  }
+  return next;
+}
+
+/** status API 用 — job.json のみ（ポーリングを軽量化） */
+export async function getBatchProgressForPoll(
+  env: Env,
+  batchId: string,
+  meta: BatchStagingMeta
+): Promise<{
+  job: BatchJobState | null;
+  completed: number;
+  failed: number;
+  total: number;
+}> {
+  let job = await getBatchJobState(env, batchId);
+  const total = job?.total ?? meta.files.length;
+  if (!job) {
+    return { job: null, completed: 0, failed: 0, total };
+  }
+  if (
+    job.status !== "done" &&
+    job.completed + job.failed < job.total &&
+    job.completed === 0 &&
+    Date.now() - job.started_at > 45_000
+  ) {
+    job = (await syncBatchJobOutputCount(env, batchId)) ?? job;
+  }
+  return {
+    job,
+    completed: job.completed,
+    failed: job.failed,
+    total: job.total,
+  };
+}
+
+/** 出力 R2 / job から進捗を集計（バックグラウンド finalize 用） */
 export async function summarizeBatchProgress(
   env: Env,
   batchId: string,
@@ -188,26 +270,16 @@ export async function summarizeBatchProgress(
     return { completed: job.completed, failed: job.failed, total: job.total };
   }
 
-  const outputsListed = await env.FILES.list({
-    prefix: `${BATCH_PREFIX}${batchId}/out/`,
-    limit: Math.max(total + 4, 32),
-  });
-  const outputCount = outputsListed.objects.filter((o) => o.size > 0).length;
-
-  let failed = 0;
-  await Promise.all(
-    meta.files.map(async (row) => {
-      const item = await getBatchItemStatus(env, batchId, row.index);
-      if (item?.state === "error") failed += 1;
-    })
-  );
-
-  let completed = Math.min(total, outputCount);
-  if (job && job.completed > completed) {
-    completed = job.completed;
+  const synced = await syncBatchJobOutputCount(env, batchId);
+  if (synced) {
+    return {
+      completed: synced.completed,
+      failed: synced.failed,
+      total: synced.total,
+    };
   }
 
-  return { completed, failed, total };
+  return { completed: 0, failed: 0, total };
 }
 
 export async function finalizeBatchJobIfComplete(

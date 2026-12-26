@@ -7,7 +7,11 @@ import { jsonError } from "../../../../../../lib/types";
 import { authenticateComputeNodeToken } from "../../../../../../lib/compute/nodes";
 import { readBearerToken } from "../../../../../../lib/compute/tokens";
 import { getDb } from "../../../../../../lib/db";
-import { batchOutputKey } from "../../../../../../lib/image-converter/batch-staging";
+import {
+  batchOutputKey,
+  bumpBatchJobCompleted,
+  putBatchItemStatus,
+} from "../../../../../../lib/image-converter/batch-staging";
 
 export const onRequestPut: PagesFunction<Env> = async (context) => {
   const token = readBearerToken(context.request);
@@ -33,6 +37,13 @@ export const onRequestPut: PagesFunction<Env> = async (context) => {
   await context.env.FILES.put(batchOutputKey(batchId, index), body, {
     httpMetadata: { contentType },
   });
+
+  const mime = contentType.split(";")[0]?.trim() || "image/jpeg";
+  await putBatchItemStatus(context.env, batchId, index, {
+    state: "done",
+    mime,
+  });
+  await bumpBatchJobCompleted(context.env, batchId);
 
   return Response.json({ ok: true });
 };
