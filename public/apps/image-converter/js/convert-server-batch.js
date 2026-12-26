@@ -3,15 +3,24 @@
  */
 
 import { mapPool } from "./async-pool.js";
+import {
+  icvBatchAgentQueueHint,
+  icvBatchError,
+  icvBatchGroup,
+  icvBatchLog,
+  icvBatchLogSegmentTable,
+  icvBatchSessionStart,
+} from "./batch-debug-log.js";
 
 /** デプロイ識別（古いバンドル検知用） */
-export const SERVER_BATCH_CLIENT_BUILD = "20251226h";
+export const SERVER_BATCH_CLIENT_BUILD = "20251226j";
 
 export const SERVER_BATCH_POLL_PARALLEL = 24;
 
 const BATCH_STATUS_POLL_MS = 250;
 const BATCH_STATUS_POLL_MS_FAST = 120;
 const BATCH_STATUS_MAX_ATTEMPTS = 600;
+const BATCH_STATUS_INITIAL_WAIT_MS = 9500;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -24,8 +33,9 @@ function nowMs() {
 /**
  * @param {Record<string, number>} marks
  * @param {(detail: Record<string, unknown>) => void} [onTimings]
+ * @param {string} [batchId]
  */
-function publishTimings(marks, onTimings) {
+function publishTimings(marks, onTimings, batchId) {
   const segments = {
     uploadMs: marks.uploadEnd - marks.uploadStart,
     convertStartAckMs: marks.convertAck - marks.uploadStart,
@@ -36,10 +46,12 @@ function publishTimings(marks, onTimings) {
     totalClientMs: marks.downloadEnd - marks.uploadStart,
     serverPhaseMs: marks.serverPhaseMs,
   };
-  const payload = { marks, segments };
+  const payload = { batchId, marks, segments };
   if (typeof globalThis !== "undefined") {
     globalThis.__icvLastBatchTimings = payload;
   }
+  icvBatchLogSegmentTable(marks, { batchId });
+  icvBatchLog("session", "complete", { batchId, segments });
   onTimings?.(payload);
 }
 
@@ -57,6 +69,22 @@ function publishTimings(marks, onTimings) {
 export async function convertServerImageBatch(files, options, callbacks = {}) {
   if (files.length === 0) return [];
 
+  const fileMeta = files.map((f, index) => ({
+    index,
+    name: f.name,
+    size: f.size,
+  }));
+
+  icvBatchSessionStart({
+    build: SERVER_BATCH_CLIENT_BUILD,
+    count: files.length,
+    format: options.format,
+    quality: options.quality,
+    maxEdge: options.maxEdge || 0,
+    files: fileMeta,
+    hint: "localStorage.icvBatchDebug=0 でログ抑制",
+  });
+
   /** @type {Record<string, number>} */
   const marks = {
     uploadStart: nowMs(),
@@ -70,6 +98,7 @@ export async function convertServerImageBatch(files, options, callbacks = {}) {
   };
 
   options.onPhase?.("upload");
+  icvBatchLog("upload", "開始", { fileCount: files.length });
 
   const formData = new FormData();
   for (const file of files) {
@@ -79,56 +108,83 @@ export async function convertServerImageBatch(files, options, callbacks = {}) {
   formData.append("quality", String(options.quality));
   formData.append("maxEdge", String(options.maxEdge || 0));
 
-  const ingestRes = await fetch("/api/image-converter/convert-batch", {
-    method: "POST",
-    body: formData,
-    credentials: "same-origin",
-  });
+  let ingestRes;
+  try {
+    ingestRes = await fetch("/api/image-converter/convert-batch", {
+      method: "POST",
+      body: formData,
+      credentials: "same-origin",
+    });
+  } catch (err) {
+    icvBatchError("upload", "convert-batch ネットワーク失敗", err);
+    throw err;
+  }
 
   marks.uploadEnd = nowMs();
+  icvBatchLog("upload", "完了", {
+    httpStatus: ingestRes.status,
+    elapsedSec: ((marks.uploadEnd - marks.uploadStart) / 1000).toFixed(2),
+  });
 
   if (!ingestRes.ok) {
     let message = "サーバーへの一括送信に失敗しました";
     try {
       const data = await ingestRes.json();
       if (data?.error) message = data.error;
+      icvBatchError("upload", message, data);
     } catch {
-      /* ignore */
+      icvBatchError("upload", message, { status: ingestRes.status });
     }
     throw new Error(message);
   }
 
   const ingest = await ingestRes.json();
   const batchId = ingest.batchId;
+  icvBatchLog("upload", "ingest 応答", ingest);
   if (!batchId) {
+    icvBatchError("upload", "batchId なし", ingest);
     throw new Error("バッチ ID を取得できませんでした");
   }
 
   if (!ingest.convertStarted) {
+    icvBatchLog("convert-start", "POST convert-batch-start", { batchId });
+    const startBody = {
+      batchId,
+      format: options.format,
+      quality: options.quality,
+      maxEdge: options.maxEdge || 0,
+    };
+    const tStart = nowMs();
     const startRes = await fetch("/api/image-converter/convert-batch-start", {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        batchId,
-        format: options.format,
-        quality: options.quality,
-        maxEdge: options.maxEdge || 0,
-      }),
+      body: JSON.stringify(startBody),
     });
     marks.convertAck = nowMs();
+    let startJson = null;
+    try {
+      startJson = await startRes.clone().json();
+    } catch {
+      /* ignore */
+    }
+    icvBatchLog("convert-start", "応答", {
+      httpStatus: startRes.status,
+      elapsedSec: ((marks.convertAck - tStart) / 1000).toFixed(2),
+      body: startJson,
+    });
     if (!startRes.ok) {
       let message = "サーバーでの並列変換の開始に失敗しました";
-      try {
-        const data = await startRes.json();
-        if (data?.error) message = data.error;
-      } catch {
-        /* ignore */
-      }
+      if (startJson?.error) message = startJson.error;
+      icvBatchError("convert-start", message, startJson);
       throw new Error(message);
     }
   } else {
     marks.convertAck = marks.uploadEnd;
+    icvBatchLog("convert-start", "ingest 内で開始済み", {
+      convertStarted: true,
+      elapsedFromUploadSec: ((marks.convertAck - marks.uploadStart) / 1000).toFixed(2),
+    });
   }
 
   const payloadBase = {
@@ -139,13 +195,33 @@ export async function convertServerImageBatch(files, options, callbacks = {}) {
   };
 
   options.onPhase?.("convert");
-  const readyPayload = await waitForBatchReady(batchId, files.length, marks);
+  icvBatchLog("convert", "フェーズ開始（エージェント待ち）", {
+    batchId,
+    initialStatusWaitSec: BATCH_STATUS_INITIAL_WAIT_MS / 1000,
+  });
+
+  let readyPayload;
+  try {
+    readyPayload = await waitForBatchReady(batchId, files.length, marks, fileMeta);
+  } catch (err) {
+    icvBatchError("convert", err instanceof Error ? err.message : "待機失敗", {
+      batchId,
+      polls: marks.statusPollCount,
+    });
+    throw err;
+  }
   marks.pollReady = nowMs();
   if (readyPayload?.phase_ms?.dispatch_ms) {
     marks.serverPhaseMs = readyPayload.phase_ms.dispatch_ms;
   }
+  icvBatchLog("convert", "完了検知", {
+    batchId,
+    elapsedFromConvertAckSec: ((marks.pollReady - marks.convertAck) / 1000).toFixed(2),
+    readyPayload,
+  });
 
   options.onPhase?.("download");
+  icvBatchLog("download", "フェーズ開始", { parallel: SERVER_BATCH_POLL_PARALLEL });
 
   const indices = files.map((_, index) => index);
 
@@ -154,15 +230,28 @@ export async function convertServerImageBatch(files, options, callbacks = {}) {
 
   try {
     await mapPool(indices, SERVER_BATCH_POLL_PARALLEL, async (index) => {
-      const result = await fetchBatchItemOnce(index, payloadBase);
+      const name = fileMeta[index]?.name ?? `#${index}`;
+      const tFile = nowMs();
+      icvBatchLog("file", "処理開始", { index, name });
+      const result = await fetchBatchItemOnce(index, payloadBase, name);
       results[index] = result;
+      if (result.ok) {
+        icvBatchLog("file", "処理完了", {
+          index,
+          name,
+          bytes: result.blob.size,
+          elapsedSec: ((nowMs() - tFile) / 1000).toFixed(2),
+        });
+      } else {
+        icvBatchError("file", result.error, { index, name });
+      }
       if (callbacks.onResult) {
         await callbacks.onResult(index, result);
       }
     });
   } finally {
     marks.downloadEnd = nowMs();
-    publishTimings(marks, options.onTimings);
+    publishTimings(marks, options.onTimings, batchId);
     await fetch("/api/image-converter/convert-batch-discard", {
       method: "POST",
       credentials: "same-origin",
@@ -178,28 +267,66 @@ export async function convertServerImageBatch(files, options, callbacks = {}) {
  * @param {string} batchId
  * @param {number} fileCount
  * @param {Record<string, number>} marks
+ * @param {Array<{ index: number, name: string, size: number }>} fileMeta
  */
-async function waitForBatchReady(batchId, fileCount, marks) {
+async function waitForBatchReady(batchId, fileCount, marks, fileMeta) {
   let pollInterval = BATCH_STATUS_POLL_MS_FAST;
   let lastDone = -1;
+  let lastCompleted = 0;
 
-  await sleep(9500);
+  icvBatchLog("status", `初期待機 ${BATCH_STATUS_INITIAL_WAIT_MS}ms`, {
+    reason: "エージェント並列変換の立ち上げ待ち",
+  });
+  await sleep(BATCH_STATUS_INITIAL_WAIT_MS);
 
   for (let attempt = 0; attempt < BATCH_STATUS_MAX_ATTEMPTS; attempt += 1) {
     const tPoll = nowMs();
-    const response = await fetch(
-      `/api/image-converter/convert-batch-status?batchId=${encodeURIComponent(batchId)}`,
-      { credentials: "same-origin", cache: "no-store" }
-    );
-    marks.statusPollMs += nowMs() - tPoll;
+    let response;
+    try {
+      response = await fetch(
+        `/api/image-converter/convert-batch-status?batchId=${encodeURIComponent(batchId)}`,
+        { credentials: "same-origin", cache: "no-store" }
+      );
+    } catch (err) {
+      icvBatchError("status", "ポーリングネットワーク失敗", { attempt, err });
+      throw err;
+    }
+    const pollWall = nowMs() - tPoll;
+    marks.statusPollMs += pollWall;
     marks.statusPollCount += 1;
 
-    if (!response.ok) {
-      throw new Error("変換状態の取得に失敗しました");
+    let data;
+    try {
+      data = await response.json();
+    } catch (err) {
+      icvBatchError("status", "JSON 解析失敗", { attempt, status: response.status });
+      throw err;
     }
-    const data = await response.json();
+
     const done = (data.completed ?? 0) + (data.failed ?? 0);
     const total = data.total ?? fileCount;
+  const completed = data.completed ?? 0;
+
+    const close = icvBatchGroup(
+      "status",
+      `poll #${attempt + 1} HTTP ${response.status} (${(pollWall / 1000).toFixed(2)}s)`
+    );
+    icvBatchLog("status", "convert-batch-status 応答", {
+      at: new Date().toISOString(),
+      attempt: attempt + 1,
+      pollWallSec: (pollWall / 1000).toFixed(3),
+      elapsedSinceConvertAckSec: ((nowMs() - marks.convertAck) / 1000).toFixed(2),
+      body: data,
+    });
+    close();
+
+    icvBatchAgentQueueHint(completed, total, lastCompleted);
+    lastCompleted = completed;
+
+    if (!response.ok) {
+      icvBatchError("status", "HTTP エラー", data);
+      throw new Error("変換状態の取得に失敗しました");
+    }
     if (
       data.ready ||
       data.status === "done" ||
@@ -218,40 +345,78 @@ async function waitForBatchReady(batchId, fileCount, marks) {
     await sleep(pollInterval);
   }
 
+  icvBatchError("status", "タイムアウト", {
+    batchId,
+    polls: marks.statusPollCount,
+    files: fileMeta.map((f) => f.name),
+  });
   throw new Error("変換の完了を待ちきれませんでした");
 }
 
 /**
  * @param {number} index
  * @param {{ batchId: string, format: string, quality: number, maxEdge: number }} payloadBase
+ * @param {string} fileName
  */
-async function fetchBatchItemOnce(index, payloadBase) {
+async function fetchBatchItemOnce(index, payloadBase, fileName) {
+  const t0 = nowMs();
   for (let attempt = 0; attempt < 120; attempt += 1) {
+    const tReq = nowMs();
     const response = await fetch("/api/image-converter/convert-batch-item", {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ...payloadBase, index }),
     });
+    const reqMs = nowMs() - tReq;
 
     if (response.status === 202) {
+      if (attempt === 0 || attempt % 5 === 0 || attempt > 15) {
+        icvBatchLog("item", "ポーリング 202 変換中", {
+          index,
+          fileName,
+          attempt: attempt + 1,
+          reqSec: (reqMs / 1000).toFixed(3),
+          body: { status: "converting" },
+        });
+      }
       await sleep(attempt < 10 ? 80 : 200);
       continue;
     }
 
     if (!response.ok) {
       let message = "サーバー変換に失敗しました";
+      let body = null;
       try {
-        const data = await response.json();
-        if (data?.error) message = data.error;
+        body = await response.json();
+        if (body?.error) message = body.error;
       } catch {
         /* ignore */
       }
+      icvBatchError("item", message, {
+        index,
+        fileName,
+        httpStatus: response.status,
+        attempt: attempt + 1,
+        body,
+      });
       return { ok: false, error: message };
     }
 
-    return readBatchItemBlob(response);
+    const result = await readBatchItemBlob(response);
+    icvBatchLog("item", "GET 応答（本文取得）", {
+      index,
+      fileName,
+      attempt: attempt + 1,
+      httpStatus: response.status,
+      totalSec: ((nowMs() - t0) / 1000).toFixed(2),
+      ok: result.ok,
+      bytes: result.ok ? result.blob.size : 0,
+      error: result.ok ? undefined : result.error,
+    });
+    return result;
   }
+  icvBatchError("item", "タイムアウト", { index, fileName, attempts: 120 });
   return { ok: false, error: "変換結果の取得がタイムアウトしました" };
 }
 
