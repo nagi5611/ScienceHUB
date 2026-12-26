@@ -296,15 +296,6 @@ export async function fetchBatchItemConvertResult(
     };
   }
 
-  const meta = await getBatchStagingMeta(env, batchId);
-  if (meta) {
-    const progress = await summarizeBatchProgress(env, batchId, meta);
-    if (progress.completed + progress.failed < progress.total) {
-      await finalizeBatchJobIfComplete(env, batchId, meta);
-      return { ready: false, status: itemStatus?.state ?? "pending" };
-    }
-  }
-
   return {
     ready: false,
     status: "error",

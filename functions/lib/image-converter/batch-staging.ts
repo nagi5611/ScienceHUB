@@ -182,27 +182,30 @@ export async function summarizeBatchProgress(
   batchId: string,
   meta: BatchStagingMeta
 ): Promise<{ completed: number; failed: number; total: number }> {
-  let completed = 0;
-  let failed = 0;
   const total = meta.files.length;
+  const job = await getBatchJobState(env, batchId);
+  if (job?.status === "done") {
+    return { completed: job.completed, failed: job.failed, total: job.total };
+  }
 
+  const outputsListed = await env.FILES.list({
+    prefix: `${BATCH_PREFIX}${batchId}/out/`,
+    limit: Math.max(total + 4, 32),
+  });
+  const outputCount = outputsListed.objects.filter((o) => o.size > 0).length;
+
+  let failed = 0;
   await Promise.all(
     meta.files.map(async (row) => {
       const item = await getBatchItemStatus(env, batchId, row.index);
-      if (item?.state === "error") {
-        failed += 1;
-        return;
-      }
-      if (item?.state === "done") {
-        completed += 1;
-        return;
-      }
-      const out = await env.FILES.get(batchOutputKey(batchId, row.index));
-      if (out && out.size > 0) {
-        completed += 1;
-      }
+      if (item?.state === "error") failed += 1;
     })
   );
+
+  let completed = Math.min(total, outputCount);
+  if (job && job.completed > completed) {
+    completed = job.completed;
+  }
 
   return { completed, failed, total };
 }

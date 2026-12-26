@@ -39,14 +39,33 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     return jsonError("バッチの有効期限が切れました", 410);
   }
 
-  const progress = await summarizeBatchProgress(context.env, batchId, meta);
   let job = await getBatchJobState(context.env, batchId);
-  if (job) {
-    job = (await finalizeBatchJobIfComplete(context.env, batchId, meta)) ?? job;
+
+  let progress: { completed: number; failed: number; total: number };
+  if (job?.status === "done") {
+    progress = {
+      completed: job.completed,
+      failed: job.failed,
+      total: job.total,
+    };
+  } else {
+    progress = await summarizeBatchProgress(context.env, batchId, meta);
+    if (job) {
+      job = (await finalizeBatchJobIfComplete(context.env, batchId, meta)) ?? job;
+      if (job.status === "done") {
+        progress = {
+          completed: job.completed,
+          failed: job.failed,
+          total: job.total,
+        };
+      }
+    }
   }
 
   const doneCount = progress.completed + progress.failed;
-  const ready = doneCount >= progress.total && progress.total > 0;
+  const ready =
+    job?.status === "done" ||
+    (doneCount >= progress.total && progress.total > 0);
 
   return Response.json({
     batchId,

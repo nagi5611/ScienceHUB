@@ -5,7 +5,7 @@
 import { mapPool } from "./async-pool.js";
 
 /** デプロイ識別（古いバンドル検知用） */
-export const SERVER_BATCH_CLIENT_BUILD = "20251226d";
+export const SERVER_BATCH_CLIENT_BUILD = "20251226e";
 
 export const SERVER_BATCH_POLL_PARALLEL = 24;
 
@@ -140,48 +140,17 @@ async function waitForBatchReady(batchId, fileCount, payloadBase) {
     const data = await response.json();
     const done = (data.completed ?? 0) + (data.failed ?? 0);
     const total = data.total ?? fileCount;
-    if (data.ready || (total > 0 && done >= total)) {
+    if (
+      data.ready ||
+      data.status === "done" ||
+      (total > 0 && done >= total)
+    ) {
       return data;
-    }
-    if (attempt > 0 && attempt % 20 === 0) {
-      const probe = await probeBatchItemsReady(fileCount, payloadBase);
-      if (probe.ready >= fileCount) {
-        return { batchId, ready: true, completed: probe.ready, total: fileCount };
-      }
     }
     await sleep(BATCH_STATUS_POLL_MS);
   }
 
-  const probe = await probeBatchItemsReady(fileCount, payloadBase);
-  if (probe.ready >= fileCount) {
-    return { batchId, ready: true, completed: probe.ready, total: fileCount };
-  }
-
   throw new Error("変換の完了を待ちきれませんでした");
-}
-
-/**
- * @param {number} fileCount
- * @param {{ batchId: string, format: string, quality: number, maxEdge: number }} payloadBase
- */
-async function probeBatchItemsReady(fileCount, payloadBase) {
-  let ready = 0;
-  await mapPool(
-    Array.from({ length: fileCount }, (_, index) => index),
-    SERVER_BATCH_POLL_PARALLEL,
-    async (index) => {
-      const response = await fetch("/api/image-converter/convert-batch-item", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...payloadBase, index }),
-      });
-      if (response.ok && response.status !== 202) {
-        ready += 1;
-      }
-    }
-  );
-  return { ready };
 }
 
 /**
@@ -222,10 +191,14 @@ async function fetchBatchItemOnce(index, payloadBase) {
  * @param {Response} response
  */
 async function readBatchItemBlob(response) {
+  const mime = (response.headers.get("Content-Type") || "").split(";")[0].trim();
+  if (mime === "application/json" || mime === "text/plain") {
+    return { ok: false, error: "変換がまだ完了していません" };
+  }
   const blob = await response.blob();
   if (!blob.size) {
     return { ok: false, error: "変換結果が空です" };
   }
-  const mime = response.headers.get("Content-Type") || blob.type || "application/octet-stream";
-  return { ok: true, blob, mime };
+  const outMime = mime || blob.type || "application/octet-stream";
+  return { ok: true, blob, mime: outMime };
 }
