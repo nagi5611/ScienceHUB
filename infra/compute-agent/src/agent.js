@@ -3,11 +3,9 @@
  */
 
 import os from "node:os";
-import sharp from "sharp";
 import WebSocket from "ws";
 import { auditMetaFromJob, writeConvertAudit } from "./audit-log.js";
-import { convertHeifWithSystemVips, isHeifConvertJob } from "./convert-vips.js";
-import { assertJobInputBuffer } from "./input-validate.js";
+import { ConvertWorkerPool } from "./convert-worker-pool.js";
 
 const AGENT_VERSION = process.env.AGENT_VERSION || "0.1.0";
 const BASE_URL = (process.env.SCIENCEHUB_BASE_URL || "").replace(/\/$/, "");
@@ -24,6 +22,8 @@ const MAX_PARALLEL = Math.max(
 /** @type {Array<{ job: object, token: string, ws: import('ws') }>} */
 const jobQueue = [];
 let jobsRunning = 0;
+/** @type {ConvertWorkerPool | null} */
+let convertPool = null;
 
 if (!BASE_URL) {
   console.error("SCIENCEHUB_BASE_URL is required");
@@ -96,39 +96,6 @@ async function loadAgentConfig(token) {
   return data;
 }
 
-async function convertImage(buffer, job) {
-  if (isHeifConvertJob(job, buffer)) {
-    return convertHeifWithSystemVips(buffer, job);
-  }
-
-  let pipeline = sharp(buffer, { failOn: "none" });
-  const meta = await pipeline.metadata();
-  const maxEdge = Number(job.max_edge) || 0;
-  if (maxEdge > 0) {
-    const w = meta.width ?? 0;
-    const h = meta.height ?? 0;
-    if (w > maxEdge || h > maxEdge) {
-      pipeline = pipeline.resize(maxEdge, maxEdge, {
-        fit: "inside",
-        withoutEnlargement: true,
-      });
-    }
-  }
-
-  const format = String(job.format || "jpeg");
-  const quality = Math.min(100, Math.max(40, Number(job.quality) || 85));
-  if (format === "png") {
-    return pipeline.png().toBuffer();
-  }
-  if (format === "webp") {
-    return pipeline.webp({ quality }).toBuffer();
-  }
-  if (format === "avif") {
-    return pipeline.avif({ quality }).toBuffer();
-  }
-  return pipeline.jpeg({ quality, mozjpeg: true }).toBuffer();
-}
-
 function pumpJobQueue() {
   while (jobsRunning < MAX_PARALLEL && jobQueue.length > 0) {
     const item = jobQueue.shift();
@@ -145,9 +112,18 @@ async function runQueuedJob({ job, token, ws }) {
   const jobId = job.job_id;
   const audit = auditMetaFromJob(job);
   void writeConvertAudit(audit, "変換を試行").catch(() => {});
-  log(`job ${jobId} started (${jobsRunning}/${MAX_PARALLEL} slots)`);
+  log(`job ${jobId} queued to warm slot (${jobsRunning}/${MAX_PARALLEL} slots)`);
   try {
-    await handleJob(job, token);
+    if (!convertPool) throw new Error("convert pool not ready");
+    await convertPool.runJob(job, token, {
+      onDecodeStart: (payload) => {
+        if (payload.hub_to_decode_ms != null) {
+          log(
+            `job ${jobId} decode_start hub_to_decode_ms=${payload.hub_to_decode_ms} slot=${payload.slot}`
+          );
+        }
+      },
+    });
     ws.send(JSON.stringify({ type: "job_done", job_id: jobId, ok: true }));
     await writeConvertAudit(audit, "変換完了");
     log(`job ${jobId} done`);
@@ -163,38 +139,6 @@ async function runQueuedJob({ job, token, ws }) {
     );
     await writeConvertAudit(audit, "変換失敗", message);
     log(`job ${jobId} failed:`, message);
-  }
-}
-
-async function handleJob(job, token) {
-  const needsHubBearer = /\/api\/compute\/agent\//.test(String(job.input_url || ""));
-  const relayHeaders = needsHubBearer ? { Authorization: `Bearer ${token}` } : {};
-  const inputRes = await fetch(job.input_url, { headers: relayHeaders });
-  if (!inputRes.ok) {
-    throw new Error(`input download ${inputRes.status}`);
-  }
-  const inputBuffer = Buffer.from(await inputRes.arrayBuffer());
-  const expectedLen = inputRes.headers.get("content-length");
-  if (expectedLen) {
-    const expected = Number(expectedLen);
-    if (Number.isFinite(expected) && expected > 0 && inputBuffer.length !== expected) {
-      throw new Error(
-        `input size mismatch got=${inputBuffer.length} expected=${expected}`
-      );
-    }
-  }
-  assertJobInputBuffer(inputBuffer, job);
-  const outputBuffer = await convertImage(inputBuffer, job);
-  const putRes = await fetch(job.output_url, {
-    method: "PUT",
-    body: outputBuffer,
-    headers: {
-      "Content-Type": "application/octet-stream",
-      ...relayHeaders,
-    },
-  });
-  if (!putRes.ok) {
-    throw new Error(`output upload ${putRes.status}`);
   }
 }
 
@@ -248,6 +192,8 @@ async function main() {
 
   const config = await loadAgentConfig(TOKEN);
   log(`Node ${config.display_name} (${config.node_id}), max parallel jobs: ${MAX_PARALLEL}`);
+  convertPool = new ConvertWorkerPool(MAX_PARALLEL);
+  await convertPool.start();
   connectWebSocket(config.ws_url, TOKEN);
 }
 
