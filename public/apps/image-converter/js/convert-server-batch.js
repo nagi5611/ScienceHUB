@@ -13,7 +13,7 @@ import {
 } from "./batch-debug-log.js";
 
 /** デプロイ識別（古いバンドル検知用） */
-export const SERVER_BATCH_CLIENT_BUILD = "20251226k";
+export const SERVER_BATCH_CLIENT_BUILD = "20251226l";
 
 export const SERVER_BATCH_POLL_PARALLEL = 24;
 
@@ -41,10 +41,18 @@ function publishTimings(marks, onTimings, batchId) {
   const segments = {
     uploadMs: marks.uploadEnd - marks.uploadStart,
     convertStartAckMs: marks.convertAck - marks.uploadStart,
-    agentAndQueueMs: marks.pollReady - marks.convertAck,
     statusPollMs: marks.statusPollMs,
     statusPollCount: marks.statusPollCount,
-    downloadMs: marks.downloadEnd - marks.pollReady,
+    downloadMs:
+      marks.downloadEnd -
+      (marks.downloadStart ?? marks.pollReady ?? marks.convertAck),
+    agentAndQueueMs:
+      (marks.pollReady ?? marks.downloadEnd) - marks.convertAck,
+    pipelineAfterConvertAckMs: marks.downloadEnd - marks.convertAck,
+    firstProgressMs:
+      marks.firstProgressAt != null
+        ? marks.firstProgressAt - marks.uploadStart
+        : undefined,
     totalClientMs: marks.downloadEnd - marks.uploadStart,
     serverPhaseMs: marks.serverPhaseMs,
   };
@@ -202,9 +210,21 @@ export async function convertServerImageBatch(files, options, callbacks = {}) {
     initialStatusWaitSec: BATCH_STATUS_INITIAL_WAIT_MS / 1000,
   });
 
+  /** @type {Array<{ ok: true, blob: Blob, mime: string } | { ok: false, error: string } | null>} */
+  const results = new Array(files.length).fill(null);
+
   let readyPayload;
   try {
-    readyPayload = await waitForBatchReady(batchId, files.length, marks, fileMeta);
+    readyPayload = await pollBatchAndDownloadInParallel({
+      batchId,
+      fileCount: files.length,
+      marks,
+      fileMeta,
+      payloadBase,
+      results,
+      callbacks,
+      onDownloadPhase: () => options.onPhase?.("download"),
+    });
   } catch (err) {
     icvBatchError("convert", err instanceof Error ? err.message : "待機失敗", {
       batchId,
@@ -212,46 +232,17 @@ export async function convertServerImageBatch(files, options, callbacks = {}) {
     });
     throw err;
   }
-  marks.pollReady = nowMs();
+  marks.pollReady = marks.pollReady ?? nowMs();
   if (readyPayload?.phase_ms?.dispatch_ms) {
     marks.serverPhaseMs = readyPayload.phase_ms.dispatch_ms;
   }
-  icvBatchLog("convert", "完了検知", {
+  icvBatchLog("convert", "完了検知（ダウンロード並列終了）", {
     batchId,
-    elapsedFromConvertAckSec: ((marks.pollReady - marks.convertAck) / 1000).toFixed(2),
+    elapsedFromConvertAckSec: ((marks.downloadEnd - marks.convertAck) / 1000).toFixed(2),
     readyPayload,
   });
 
-  options.onPhase?.("download");
-  icvBatchLog("download", "フェーズ開始", { parallel: SERVER_BATCH_POLL_PARALLEL });
-
-  const indices = files.map((_, index) => index);
-
-  /** @type {Array<{ ok: true, blob: Blob, mime: string } | { ok: false, error: string } | null>} */
-  const results = new Array(files.length).fill(null);
-
   try {
-    await mapPool(indices, SERVER_BATCH_POLL_PARALLEL, async (index) => {
-      const name = fileMeta[index]?.name ?? `#${index}`;
-      const tFile = nowMs();
-      icvBatchLog("file", "処理開始", { index, name });
-      const result = await fetchBatchItemOnce(index, payloadBase, name);
-      results[index] = result;
-      if (result.ok) {
-        icvBatchLog("file", "処理完了", {
-          index,
-          name,
-          bytes: result.blob.size,
-          elapsedSec: ((nowMs() - tFile) / 1000).toFixed(2),
-        });
-      } else {
-        icvBatchError("file", result.error, { index, name });
-      }
-      if (callbacks.onResult) {
-        await callbacks.onResult(index, result);
-      }
-    });
-  } finally {
     marks.downloadEnd = nowMs();
     publishTimings(marks, options.onTimings, batchId);
     await fetch("/api/image-converter/convert-batch-discard", {
@@ -266,12 +257,99 @@ export async function convertServerImageBatch(files, options, callbacks = {}) {
 }
 
 /**
+ * status ポーリングと item GET を並列化（変換中から取得開始）
+ */
+async function pollBatchAndDownloadInParallel(ctx) {
+  const {
+    batchId,
+    fileCount,
+    marks,
+    fileMeta,
+    payloadBase,
+    results,
+    callbacks,
+    onDownloadPhase,
+  } = ctx;
+
+  const indices = filesIndices(fileCount);
+  let batchReadyPayload = null;
+  let downloadPhaseAnnounced = false;
+  /** @type {Set<number>} */
+  const downloadInflight = new Set();
+
+  const tryStartDownloads = (completed) => {
+    if (completed > 0 && marks.downloadStart == null) {
+      marks.downloadStart = nowMs();
+      if (!downloadPhaseAnnounced) {
+        downloadPhaseAnnounced = true;
+        onDownloadPhase?.();
+        icvBatchLog("download", "並列フェーズ開始（変換と同時）", {
+          parallel: SERVER_BATCH_POLL_PARALLEL,
+        });
+      }
+    }
+    if (completed <= 0) return;
+    const pending = indices.filter(
+      (i) => !results[i] && !downloadInflight.has(i)
+    );
+    for (const index of pending) {
+      downloadInflight.add(index);
+      const name = fileMeta[index]?.name ?? `#${index}`;
+      void (async () => {
+        try {
+          const tFile = nowMs();
+          icvBatchLog("file", "処理開始", { index, name });
+          const result = await fetchBatchItemOnce(index, payloadBase, name);
+          results[index] = result;
+          if (result.ok) {
+            icvBatchLog("file", "処理完了", {
+              index,
+              name,
+              bytes: result.blob.size,
+              elapsedSec: ((nowMs() - tFile) / 1000).toFixed(2),
+            });
+          } else {
+            icvBatchError("file", result.error, { index, name });
+          }
+          if (callbacks.onResult) {
+            await callbacks.onResult(index, result);
+          }
+        } finally {
+          downloadInflight.delete(index);
+        }
+      })();
+    }
+  };
+
+  const readyData = await waitForBatchReady(batchId, fileCount, marks, fileMeta, {
+    onPoll: (data) => {
+      batchReadyPayload = data;
+      tryStartDownloads(data.completed ?? 0);
+    },
+  });
+
+  marks.pollReady = nowMs();
+  tryStartDownloads(fileCount);
+
+  while (results.some((r) => r == null)) {
+    await sleep(40);
+  }
+
+  return readyData ?? batchReadyPayload;
+}
+
+function filesIndices(n) {
+  return Array.from({ length: n }, (_, i) => i);
+}
+
+/**
  * @param {string} batchId
  * @param {number} fileCount
  * @param {Record<string, number>} marks
  * @param {Array<{ index: number, name: string, size: number }>} fileMeta
+ * @param {{ onPoll?: (data: Record<string, unknown>) => void }} [hooks]
  */
-async function waitForBatchReady(batchId, fileCount, marks, fileMeta) {
+async function waitForBatchReady(batchId, fileCount, marks, fileMeta, hooks = {}) {
   let pollInterval = BATCH_STATUS_POLL_MS_FAST;
   let lastDone = -1;
   let lastCompleted = 0;
@@ -334,6 +412,7 @@ async function waitForBatchReady(batchId, fileCount, marks, fileMeta) {
 
     icvBatchAgentQueueHint(completed, total, lastCompleted);
     lastCompleted = completed;
+    hooks.onPoll?.(data);
 
     if (!response.ok) {
       icvBatchError("status", "HTTP エラー", data);

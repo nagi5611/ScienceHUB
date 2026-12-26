@@ -4,7 +4,7 @@ const BASE_URL = process.env.SCIENCEHUB_BASE_URL ?? "https://s.mmh-virtual.jp";
 
 export default defineConfig({
   testDir: "tests/image-converter",
-  testMatch: ["production-batch-24.spec.ts"],
+  testMatch: ["production-batch-*.spec.ts"],
   fullyParallel: false,
   workers: 1,
   reporter: [["list"]],
